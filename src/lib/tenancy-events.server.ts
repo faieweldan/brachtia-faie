@@ -907,7 +907,10 @@ async function undoNewTerm(sb: any, tenancyId: string, end: string, voidInvoice:
 
 /** the documents an event made, marked cancelled - kept, and the version before is current again */
 async function cancelDocuments(sb: any, residentId: string, ev: TenancyEvent) {
-  const from = ev.settledAt ? new Date(new Date(ev.settledAt).getTime() - 10 * 60_000).toISOString() : ev.at;
+  // never before the change was confirmed, so the originals stay - told by when a document was made, not its
+  // version: a migrated agreement's first schedule is version 1 (30 Nov 2026)
+  const settling = ev.settledAt ? new Date(new Date(ev.settledAt).getTime() - 10 * 60_000).toISOString() : "";
+  const from = settling > ev.at ? settling : ev.at;
   if (ev.plan.newAgreement) {
     // the one it made (madeAgreementId, 14 Oct 2026); an older event, any renewal made since it was confirmed
     const { data: ags } = ev.madeAgreementId
@@ -917,7 +920,7 @@ async function cancelDocuments(sb: any, residentId: string, ev: TenancyEvent) {
     if (ids.length) await sb.from("agreement_documents").update({ status: "cancelled" }).in("agreement_id", ids);
   } else if (ev.agreementId) {
     const types = [...(ev.plan.scheduleA ? ["sched_a"] : []), ...(ev.plan.scheduleC ? ["sched_c"] : [])];
-    if (types.length) await sb.from("agreement_documents").update({ status: "cancelled" }).eq("agreement_id", ev.agreementId).in("doc_type", types).gt("version", 1).gte("created_at", from);
+    if (types.length) await sb.from("agreement_documents").update({ status: "cancelled" }).eq("agreement_id", ev.agreementId).in("doc_type", types).gte("created_at", from);
   }
   if (ev.plan.accessCard) await sb.from("access_card_forms").update({ status: "cancelled" }).eq("resident_id", residentId).gte("created_at", from).neq("status", "returned");
 }
