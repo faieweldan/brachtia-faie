@@ -839,10 +839,15 @@ export async function cancelEvent(sb: any, residentId: string, eventId: string, 
     await rs.writeRentSteps(sb, residentId, ev.tenancyId, { steps, moves });
     const { data: t } = await sb.from("tenancies").select("end_date").eq("id", ev.tenancyId).maybeSingle();
     const last = [...steps].sort((a, b) => a.from.localeCompare(b.from)).at(-1);
-    await sb
-      .from("rental_schedules")
-      .update({ tenancy_end: day(t?.end_date), monthly_rent: last ? last.newRent : ev.rentBefore, updated_at: at })
-      .eq("tenancy_id", ev.tenancyId);
+    const undone = await undoNewTerm(sb, ev.tenancyId, day(t?.end_date), (id) => voidInvoice(id, "Rent"));
+    ev.cancelled!.toCredit += undone.toCredit;
+    if (!undone.termsRemoved) {
+      const { error } = await sb
+        .from("rental_schedules")
+        .update({ tenancy_end: day(t?.end_date), monthly_rent: last ? last.newRent : ev.rentBefore, updated_at: at })
+        .eq("tenancy_id", ev.tenancyId);
+      if (error) throw new Error(error.message);
+    }
     // scheduled RPs past the old end were made for the cancelled renewal
     await sb.from("invoices").delete().eq("tenancy_id", ev.tenancyId).eq("invoice_type", "rental").eq("status", "scheduled").eq("auto_scheduled", true).gt("period_start", day(t?.end_date));
     await rs.syncScheduledRent(sb, ev.tenancyId);
@@ -866,6 +871,38 @@ export async function cancelEvent(sb: any, residentId: string, eventId: string, 
     scheduleEnd,
     documentsCancelled: targets.some((t) => t.docsMade),
   };
+}
+
+/**
+ * A cancelled extension or renewal's own rent (30 Nov 2026):
+ *   - a full term's bill for the cancelled days, already issued, is voided and
+ *     what was paid on it becomes credit - it is the whole new term
+ *   - rent terms that start after the tenancy's end were made by this change,
+ *     so they go; left, they would make its rent again
+ */
+async function undoNewTerm(sb: any, tenancyId: string, end: string, voidInvoice: (id: string) => Promise<number>) {
+  const { data: s } = await sb.from("rental_schedules").select("frequency, first_period_start").eq("tenancy_id", tenancyId).maybeSingle();
+  if (!s || !end) return { termsRemoved: false, toCredit: 0 };
+  let toCredit = 0;
+  const { isFullTerm } = await import("@/lib/rental-schedule");
+  if (isFullTerm(String(s.frequency))) {
+    const { data: bills, error } = await sb
+      .from("invoices")
+      .select("id")
+      .eq("tenancy_id", tenancyId)
+      .eq("invoice_type", "rental")
+      .eq("auto_scheduled", true)
+      .not("status", "in", "(scheduled,void)")
+      .gt("period_start", end);
+    if (error) throw new Error(error.message);
+    for (const b of (bills ?? []) as any[]) toCredit += await voidInvoice(b.id);
+  }
+  const termsRemoved = day(s.first_period_start) > end;
+  if (termsRemoved) {
+    const { error } = await sb.from("rental_schedules").delete().eq("tenancy_id", tenancyId);
+    if (error) throw new Error(error.message);
+  }
+  return { termsRemoved, toCredit };
 }
 
 /** the documents an event made, marked cancelled - kept, and the version before is current again */

@@ -131,6 +131,7 @@ export const getTenancyChangeBasis = createServerFn({ method: "GET" })
     await ev.processResident(sb, data.residentId);
     // the tenancy's own dates, and the rent in force today - not a later one already agreed (tenancy-facts)
     const { officialStay, rentInForce } = await import("@/lib/tenancy-facts.server");
+    const { isFullTermStay } = await import("@/lib/rent-schedule.server");
     const stay = await officialStay(sb, { residentId: data.residentId });
     const t = stay.source === "tenancy" ? stay : null;
     const now = await rentInForce(sb, data.residentId, t?.tenancyId, klToday());
@@ -144,6 +145,8 @@ export const getTenancyChangeBasis = createServerFn({ method: "GET" })
       rent: now.rent,
       // no rent terms: the scheduled invoices cannot be made again
       hasSchedule: now.hasSchedule,
+      // a full term has none until it is extended, and none to set up (30 Nov 2026)
+      fullTerm: t ? await isFullTermStay(sb, String(t.tenancyId)) : false,
       // the move-in money still owed - nothing can change until it is paid
       initialOwed: await initialOwed(sb, data.residentId, t?.tenancyId),
       ...(await (async () => {
@@ -626,8 +629,11 @@ async function previewOf(sb: any, data: PlanRequest, planned: Awaited<ReturnType
   });
   const finalRent = priced.at(-1)?.rent ?? 0;
   const lastEnd = priced.map((x) => x.e.periodEnd).sort().at(-1) ?? "";
+  // the term an extension or renewal adds - its rent is shown even with no rent terms yet
+  const added = priced.find((x) => x.p.flags.date !== "none");
   const rent = await plannedRent(sb, data.tenancyId, {
     steps,
+    ...(added ? { newTerm: { start: added.p.date, end: added.e.periodEnd, rent: added.rent } } : {}),
     ...(finalRent > 0 ? { monthlyRent: finalRent } : {}),
     ...(lastEnd ? { tenancyEnd: lastEnd > data.change.oldEnd ? lastEnd : data.change.oldEnd } : {}),
   });

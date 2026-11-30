@@ -601,7 +601,7 @@ export function UpdateTenancyDialog({
                 />
               ))}
               {preview.data ? <CreditOutcome preview={preview.data} /> : null}
-              {basis.data && !basis.data.hasSchedule ? <p className="text-xs text-amber-700">Set up the rent schedule on Payments first.</p> : null}
+              {basis.data && !basis.data.hasSchedule && !basis.data.fullTerm ? <p className="text-xs text-amber-700">Set up the rent schedule on Payments first.</p> : null}
             </div>
           ) : null}
 

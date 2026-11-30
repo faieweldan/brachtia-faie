@@ -91,6 +91,7 @@ export function fakeDb(
       gt: (c: string, v: any) => ((rows = rows.filter((r) => at(r, c) > v)), q),
       lte: (c: string, v: any) => ((rows = rows.filter((r) => at(r, c) <= v)), q),
       lt: (c: string, v: any) => ((rows = rows.filter((r) => at(r, c) < v)), q),
+      like: (c: string, p: string) => ((rows = rows.filter((r) => new RegExp(`^${p.split("%").map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`, "s").test(String(at(r, c) ?? "")))), q),
       not: () => q,
       or: () => q,
       order: (col: string, o: { ascending?: boolean; nullsFirst?: boolean } = {}) => {

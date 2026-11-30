@@ -31,7 +31,7 @@ import {
 import { TONE, sumBy, type Tone } from "@/lib/billing-tone";
 import { invoiceRef, invoiceTitle } from "@/lib/invoice-category";
 import { getResidentRent } from "@/lib/rental-schedule.functions";
-import { rentForDays } from "@/lib/rental-schedule";
+import { fullTermBalance, isFullTerm, shiftDate } from "@/lib/rental-schedule";
 import { RentalScheduleDialog } from "@/components/admin/RentalScheduleDialog";
 import { fmtDate, money } from "@/lib/ops-store";
 import { getResidentBilling, setMigratedCopy, type BillingInvoice } from "@/lib/resident-billing.functions";
@@ -239,21 +239,36 @@ export function ResidentPayments({
    * payment, so there is no schedule to set and no rent bill to make - billing
    * it again would charge it twice. The row shows the term and what the
    * initial payment paid towards it; anything short is billed once, as a charge.
+   * An extension or renewal is its own rent invoice, listed under the row, so
+   * with rent terms the first term ends the day before them (30 Nov 2026).
    */
   // the rent in force: the resident page's own (rentInForce - the rent terms and their
   // dated changes), the one every screen shows; the first invoice's only before any terms
   const rentNow = details.monthlyRent || b?.monthlyRent || 0;
-  const fullTerm = !schedule && (b?.paymentFrequency ?? "") === "full";
+  const fullTerm = isFullTerm(schedule?.frequency ?? b?.paymentFrequency ?? "");
   const termStart = rent?.tenancy?.start || invoiceDetails.tenancyStart;
-  const termEnd = rent?.tenancy?.end || invoiceDetails.tenancyEnd;
-  const termRent = fullTerm ? rentForDays(termStart, termEnd, rentNow) : 0;
+  const termEnd =
+    fullTerm && schedule
+      ? shiftDate(schedule.firstPeriodStart, { days: -1 })
+      : rent?.tenancy?.end || invoiceDetails.tenancyEnd;
   const termPaid = rent?.advance.amount ?? 0;
   // a later charge for the rest counts too, so the row does not ask twice
   const restBilled = charges.filter((c) => /^Rent .* balance/i.test(c.items[0]?.label ?? "")).reduce((n, c) => n + c.total, 0);
-  const termShort = Math.max(0, Math.round((termRent - termPaid - restBilled) * 100) / 100);
   const tenancyId = rent?.tenancy?.id ?? "";
   const forTenancy = (i: BillingInvoice) => !i.tenancyId || !tenancyId || i.tenancyId === tenancyId;
   const issuedRent = rental.filter(forTenancy);
+  const term = fullTerm
+    ? fullTermBalance({
+        start: termStart,
+        end: termEnd,
+        // the first term's own rent once a later term has terms of its own
+        rent: (schedule && rent?.advance.rent) || rentNow,
+        paidOnInitial: termPaid,
+        charged: restBilled,
+        rentBills: issuedRent,
+      })
+    : { total: 0, billedAfter: 0, short: 0 };
+  const termShort = term.short;
   const scheduledRent = (b?.scheduled ?? []).filter((i) => i.type === "rental").filter(forTenancy);
   // Update Tenancy IPs made ahead - listed with the initial payment, owed on their billing day
   const scheduledIp = (b?.scheduled ?? []).filter((i) => i.type === "initial");
@@ -269,6 +284,8 @@ export function ResidentPayments({
   const rentRows = [...issuedRent, ...scheduledRent].sort((x, y) =>
     (x.periodStart || x.issuedAt).localeCompare(y.periodStart || y.issuedAt),
   );
+  // the status is the first term's while it is short or has no rent invoices; else the invoices'
+  const firstTermOnly = fullTerm && (termShort > 0 || !rentRows.length);
   const nextRent = rentRows.find((r) => r.scheduled || r.outstanding > 0);
   // "Past Due" is the word the status model uses; this read "Overdue" until the
   // five states landed, which would have left the count silently empty for ever
@@ -370,26 +387,26 @@ export function ResidentPayments({
             icon={CalendarClock}
             title="Rental payments"
             tone={
-              fullTerm
+              firstTermOnly
                 ? termShort > 0
                   ? "due"
                   : "done"
                 : overdue.length
                 ? "late"
-                : !schedule || rentalDue > 0
+                : (!schedule && !fullTerm) || rentalDue > 0
                   ? "due"
                   : rentRows.length
                     ? "done"
                     : "idle"
             }
             status={
-              fullTerm
+              firstTermOnly
                 ? termShort > 0
                   ? `${money(termShort)} not covered`
                   : "Paid in full"
                 : overdue.length
                 ? `${overdue.length} overdue`
-                : !schedule
+                : !schedule && !fullTerm
                   ? "Setup required"
                   : rentalDue > 0
                     ? `${money(rentalDue)} due`
@@ -401,8 +418,8 @@ export function ResidentPayments({
             }
             detail={
               fullTerm
-                ? `Full term ${spanLabel(termStart, termEnd)} · ${money(termRent)} rent · ${money(termPaid)} paid on the initial payment${
-                    restBilled > 0 ? ` · ${money(restBilled)} billed after` : ""
+                ? `Full term ${spanLabel(termStart, termEnd)} · ${money(term.total)} rent · ${money(termPaid)} paid on the initial payment${
+                    term.billedAfter > 0 ? ` · ${money(term.billedAfter)} billed after` : ""
                   }`
                 : !schedule
                 ? "The rent, payment schedule or tenancy dates are missing"

@@ -51,6 +51,9 @@ export const RENT_DUE_DAY = 5;
 const iso = (d: Date) => d.toISOString().slice(0, 10);
 
 /** The 5th of the first month covered by a payment. */
+/** Full term: the whole term is one bill, not a repeating one. */
+export const isFullTerm = (frequency: string) => frequency === "full";
+
 /** How many months one bill covers for a payment frequency (0 when it is not a repeating one). */
 export function cycleMonths(frequency: string) {
   return CYCLE[frequency] ?? 0;
@@ -61,6 +64,9 @@ export function dueFor(start: string) {
   if (!y || !m) return start;
   return iso(new Date(Date.UTC(y, m - 1, RENT_DUE_DAY)));
 }
+
+/** A full term's one bill: the 5th, or its first day when it starts after the 5th. */
+export const fullTermDue = (start: string) => (dueFor(start) < start ? start : dueFor(start));
 
 export function shiftDate(
   date: string,
@@ -115,9 +121,12 @@ export function buildPeriods(terms: ScheduleTerms, resumeAfter = ""): RentalPeri
     if (end > tenancyEnd) end = tenancyEnd;
     const full = cycle ? end >= shiftDate(start, { months: cycle, days: -1 }) : false;
     const final = end >= tenancyEnd;
-    const prorated = full ? null : prorate(start, end, rent);
-    const beforeCredit =
-      prorated === null
+    // a full term is the whole of its own bill, never a shortened cycle
+    const wholeTerm = isFullTerm(frequency);
+    const prorated = full || wholeTerm ? null : prorate(start, end, rent);
+    const beforeCredit = wholeTerm
+      ? prorate(start, end, rent)
+      : prorated === null
         ? rent * (cycle ?? 1)
         : final && terms.finalAmount !== null
           ? terms.finalAmount
@@ -127,11 +136,16 @@ export function buildPeriods(terms: ScheduleTerms, resumeAfter = ""): RentalPeri
     // Preserve previously confirmed schedules that were explicitly due after
     // their period. New booking terms always use the start-month due date.
     const legacyDue = firstDueDate > terms.firstPeriodEnd;
-    const due = legacyDue ? dueFor(shiftDate(end, { days: 1 })) : dueFor(start);
+    const due = wholeTerm
+      ? fullTermDue(start)
+      : legacyDue
+        ? dueFor(shiftDate(end, { days: 1 }))
+        : dueFor(start);
     periods.push({ start, end, due, amount, prorated, final });
-    if (!cycle || final) break;
+    if (final) break;
+    // a full term extended again before its first bill: the added days are the next bill
     start = shiftDate(end, { days: 1 });
-    end = shiftDate(start, { months: cycle, days: -1 });
+    end = cycleEnd(start, frequency, tenancyEnd);
   }
   return periods;
 }
@@ -180,6 +194,16 @@ export function firstRentPeriod(
   // A partial first month still belongs to that calendar billing cycle.
   const end = cycleEnd(`${start.slice(0, 8)}01`, frequency, to);
   return { start, end, credit };
+}
+
+/**
+ * A full term extended or renewed (30 Nov 2026): what the initial payment paid
+ * beyond the first term, at that term's own rent. Taken off the new term's
+ * bill, so days already paid for are not billed again.
+ */
+export function fullTermCredit(tenancyStart: string, newTermStart: string, advance: number, rent: number) {
+  const firstTerm = prorate(tenancyStart, shiftDate(newTermStart, { days: -1 }), rent);
+  return Math.max(0, Math.round((advance - firstTerm) * 100) / 100);
 }
 
 /** Shared by the invoice editor, its PDF and the saved next-payment values. */
@@ -324,6 +348,28 @@ export function stayRent(start: string, end: string, rent: number, steps: RentSt
     from = shiftDate(to, { days: 1 });
   }
   return round2(total);
+}
+
+/**
+ * A full term's first term: its rent, what was billed after the initial payment
+ * (as a charge, or a rent invoice for its days), and what nobody has billed
+ * (30 Nov 2026). A rent invoice for a later term has its own row, so it is not
+ * counted here; nor is one with no period (a rent adjustment).
+ */
+export function fullTermBalance(o: {
+  start: string;
+  end: string;
+  rent: number;
+  paidOnInitial: number;
+  charged: number;
+  rentBills: { periodStart: string; total: number }[];
+}) {
+  const total = rentForDays(o.start, o.end, o.rent);
+  const rentBilled = o.rentBills
+    .filter((b) => b.periodStart && b.periodStart.slice(0, 10) <= o.end)
+    .reduce((n, b) => n + b.total, 0);
+  const billedAfter = round2(o.charged + rentBilled);
+  return { total, billedAfter, short: Math.max(0, round2(total - o.paidOnInitial - billedAfter)) };
 }
 
 export type StepSplit = {

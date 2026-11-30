@@ -1,4 +1,4 @@
-import { rentOn, readRentSteps } from "@/lib/rent-schedule.server";
+import { initialInvoiceFor, rentOn, readRentSteps } from "@/lib/rent-schedule.server";
 import type { RentStep } from "@/lib/rental-schedule";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -174,5 +174,20 @@ export async function rentInForce(
     .maybeSingle();
   if (error) throw new Error(error.message);
   const { steps } = await readRentSteps(sb, residentId, tenancyId);
-  return rentInForceFrom(schedule ?? null, steps, on);
+  const now = rentInForceFrom(schedule ?? null, steps, on);
+  return now.rent > 0 ? now : { ...now, rent: await initialRent(sb, tenancyId) };
+}
+
+/**
+ * Before any rent terms, the rent is the initial invoice's - as every screen
+ * reads it (tenancyDatesByResident). A full term has none until it is extended:
+ * its extension was saved as RM0 -> RM950 (30 Nov 2026).
+ */
+async function initialRent(sb: any, tenancyId: string): Promise<number> {
+  const { data: tenancy } = await sb
+    .from("tenancies")
+    .select("id, resident_id, enquiry_id, start_date, end_date")
+    .eq("id", tenancyId)
+    .maybeSingle();
+  return tenancy ? ((await initialInvoiceFor(sb, tenancy))?.rent ?? 0) : 0;
 }

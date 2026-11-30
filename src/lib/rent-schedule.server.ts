@@ -7,6 +7,9 @@ import {
   buildPeriods,
   dueFor,
   firstRentPeriod,
+  fullTermCredit,
+  fullTermDue,
+  isFullTerm,
   splitAtSteps,
   type RentStep,
   type ScheduleTerms,
@@ -36,7 +39,7 @@ const label = (iso: string) =>
     timeZone: "UTC",
   });
 
-// every schedule that repeats - full term is paid once, so it has no cycle
+// every schedule that repeats - a full term has rent terms only from an extension or renewal (newRentTerms)
 const RENT_FREQUENCIES = new Set(SCHEDULES.filter((s) => s.months > 0).map((s) => s.value));
 
 type Tenancy = {
@@ -150,11 +153,7 @@ async function tenancyById(supabase: any, tenancyId: string): Promise<Tenancy | 
  * paid to 31 Oct 2026, renewed from 1 Nov, and every period from Jan 2026 was
  * billed again.
  */
-export async function ensureRentSchedule(
-  supabase: any,
-  tenancyId: string,
-  from?: { start: string; end: string; rent: number },
-) {
+export async function ensureRentSchedule(supabase: any, tenancyId: string, from?: NewTerm) {
   const { data: saved } = await supabase
     .from("rental_schedules")
     .select("id")
@@ -162,43 +161,76 @@ export async function ensureRentSchedule(
     .maybeSingle();
   if (saved) return true;
 
+  const terms = await newRentTerms(supabase, tenancyId, from);
+  if (!terms) return false;
+
+  const { error } = await supabase.from("rental_schedules").insert(terms);
+  // saved at the same moment by another request - theirs stands
+  if (error && !/duplicate/i.test(error.message)) throw new Error(error.message);
+  return true;
+}
+
+/** How the stay is paid: as the initial invoice says, else the resident's own payment schedule. */
+async function paymentFrequency(
+  supabase: any,
+  tenancy: Tenancy,
+  initial: Awaited<ReturnType<typeof initialInvoiceFor>>,
+): Promise<string> {
+  const onInvoice = String(initial?.invoice.payment_frequency ?? "");
+  if (RENT_FREQUENCIES.has(onInvoice) || isFullTerm(onInvoice)) return onInvoice;
+  const { data } = await supabase.from("residents").select("pay_schedule").eq("id", tenancy.resident_id).maybeSingle();
+  return String(data?.pay_schedule ?? "");
+}
+
+/** Whether the stay is paid as a full term. */
+export async function isFullTermStay(supabase: any, tenancyId: string) {
   const tenancy = await tenancyById(supabase, tenancyId);
   if (!tenancy) return false;
-  const [initial, { data: resident }] = await Promise.all([
-    initialInvoiceFor(supabase, tenancy),
-    supabase.from("residents").select("pay_schedule").eq("id", tenancy.resident_id).maybeSingle(),
-  ]);
+  return isFullTerm(await paymentFrequency(supabase, tenancy, await initialInvoiceFor(supabase, tenancy)));
+}
 
+/** An extension or renewal's own days and rent. */
+export type NewTerm = { start: string; end: string; rent: number };
+
+/**
+ * The rent terms ensureRentSchedule saves, worked out but not saved - the
+ * Update Tenancy review reads them too. null when they cannot be made.
+ *
+ * Full term (30 Nov 2026): a booking's whole rent is on its initial payment, so
+ * it has no terms. An extension or renewal (`from`) is one rent bill for the
+ * new term - never on its IP, so unpaid rent does not hold the change back.
+ */
+async function newRentTerms(supabase: any, tenancyId: string, from?: NewTerm) {
+  const tenancy = await tenancyById(supabase, tenancyId);
+  if (!tenancy) return null;
+  const initial = await initialInvoiceFor(supabase, tenancy);
   const migrated = String(initial?.invoice.notes ?? "").startsWith(MIGRATED);
-  if (migrated && !from) return false;
+  if (migrated && !from) return null;
 
   const rent = from?.rent ?? initial?.rent ?? 0;
-  const invoiceFrequency = String(initial?.invoice.payment_frequency ?? "");
-  const frequency = RENT_FREQUENCIES.has(invoiceFrequency)
-    ? invoiceFrequency
-    : String((resident as any)?.pay_schedule ?? "");
+  const frequency = await paymentFrequency(supabase, tenancy, initial);
+  const allowed = RENT_FREQUENCIES.has(frequency) || (!!from && isFullTerm(frequency));
   const start = from ? from.start : day(tenancy.start_date);
   const end = from ? from.end : day(tenancy.end_date);
-  if (!(rent > 0) || !RENT_FREQUENCIES.has(frequency) || !start || !end) return false;
+  if (!(rent > 0) || !allowed || !start || !end) return null;
 
   // from a renewal's day: the old initial payment's advance rent covered the old term, not this one
-  const first = firstRentPeriod(start, end, frequency, from ? 0 : (initial?.advance ?? 0), rent);
-  if (!first.start) return false;
+  const first = isFullTerm(frequency)
+    ? { start, end }
+    : firstRentPeriod(start, end, frequency, from ? 0 : (initial?.advance ?? 0), rent);
+  if (!first.start) return null;
 
-  const { error } = await supabase.from("rental_schedules").insert({
+  return {
     tenancy_id: tenancyId,
     monthly_rent: rent,
     frequency,
     first_period_start: first.start,
     first_period_end: first.end,
     // New bookings are due on the 5th of the first uncovered month.
-    first_due_date: dueFor(first.start),
+    first_due_date: isFullTerm(frequency) ? fullTermDue(first.start) : dueFor(first.start),
     tenancy_end: end,
     final_amount: null,
-  });
-  // saved at the same moment by another request - theirs stands
-  if (error && !/duplicate/i.test(error.message)) throw new Error(error.message);
-  return true;
+  };
 }
 
 /**
@@ -211,14 +243,18 @@ export async function ensureRentSchedule(
 export async function plannedRent(
   supabase: any,
   tenancyId: string,
-  override?: { steps?: RentStep[]; moves?: RentMove[]; monthlyRent?: number; tenancyEnd?: string },
+  override?: { steps?: RentStep[]; moves?: RentMove[]; monthlyRent?: number; tenancyEnd?: string; newTerm?: NewTerm },
 ) {
-  const [tenancy, { data: s, error: sErr }] = await Promise.all([
+  const [tenancy, { data: savedTerms, error: sErr }] = await Promise.all([
     tenancyById(supabase, tenancyId),
     supabase.from("rental_schedules").select("*").eq("tenancy_id", tenancyId).maybeSingle(),
   ]);
   if (sErr) throw new Error(sErr.message);
+  // no terms yet: the ones the change would make (the review)
+  const s: any =
+    savedTerms ?? (override?.newTerm ? await newRentTerms(supabase, tenancyId, override.newTerm) : null);
   if (!tenancy || !s) return null;
+  const fullTerm = isFullTerm(String(s.frequency));
 
   const { data: rows, error } = await supabase
     .from("invoices")
@@ -244,8 +280,13 @@ export async function plannedRent(
     // a migrated resident's first bill is Brachtia's checked next payment (Sheet3):
     // the master's pro-rated/advance can be from an earlier invoice, so no part-month
     // credit is worked out from them (Dani, 19 Oct 2026: Yeo Plumber's Nov RM1,266.70)
-    firstPeriodCredit:
-      coverage.start === day(s.first_period_start) && !migratedOriginal(initial?.invoice?.notes) ? coverage.credit : 0,
+    firstPeriodCredit: migratedOriginal(initial?.invoice?.notes)
+      ? 0
+      : fullTerm
+        ? fullTermCredit(day(tenancy.start_date), day(s.first_period_start), initial?.advance ?? 0, initial?.rent ?? 0)
+        : coverage.start === day(s.first_period_start)
+          ? coverage.credit
+          : 0,
     monthlyRent: override?.monthlyRent ?? Number(s.monthly_rent),
     frequency: String(s.frequency),
     firstPeriodStart: day(s.first_period_start),
@@ -317,7 +358,8 @@ export async function plannedRent(
       notes = `Room change credit ${legacy.id}`;
     }
     return { id: crypto.randomUUID(), period: { ...p, amount }, lines, notes };
-  });
+    // a new full term already paid for needs no bill
+  }).filter((m) => !fullTerm || m.period.amount > 0);
   return { tenancy, terms, billed, kept, stale, made, inv, person, discounted, placeFrom };
 }
 
