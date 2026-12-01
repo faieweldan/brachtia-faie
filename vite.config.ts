@@ -12,6 +12,11 @@ export default defineConfig({
     // nitro/vite builds from this
     server: { entry: "server" },
   },
+  // Vercel packed only the tslib file the alias below points to, while the
+  // server still imported plain "tslib", so every page failed (1 Dec 2026).
+  // "!" puts tslib inside the server bundle. Cloudflare (Lovable) already
+  // bundles every package, so this changes nothing there.
+  nitro: { traceDeps: ["!tslib"] },
   vite: {
     resolve: {
       // tslib's own entry files read the helpers off a default export that the
