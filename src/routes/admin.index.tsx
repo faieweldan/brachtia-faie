@@ -1,26 +1,23 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { AlertCircle, CalendarDays, FileSignature, Inbox, ListChecks } from "lucide-react";
-import type { ReactNode } from "react";
+import { lazy, Suspense, useState, type ReactNode } from "react";
 
 import { adminOverview } from "@/lib/admin.functions";
 import { adminWorkQueue } from "@/lib/work-queue.functions";
 import { formatSlot } from "@/lib/slots";
-import { useState } from "react";
 import { Panel } from "@/components/admin/ops-ui";
+import { Dropdown } from "@/components/admin/Dropdown";
 import { dashboardMoney } from "@/lib/dashboard-money.functions";
-import {
-  DEPOSIT_KINDS,
-  DEPOSIT_LABEL,
-  frequencyOptions,
-  bucketLabel,
-  depositsHeld,
-  nextCycleMonth,
-  rentForecast,
-  type FrequencyFilter,
-  type Grouping,
-} from "@/lib/dashboard-money";
-import { money, useOps } from "@/lib/ops-store";
+import { moneyIn } from "@/lib/dashboard-places";
+import { RevenueCards } from "@/components/admin/RevenueCards";
+import { RentDueSchedule } from "@/components/admin/RentDueSchedule";
+import { useKeep, usePlaces } from "@/components/admin/dashboard-data";
+// the monthly charts and the bookings cards load after the money cards: the chart library is large
+const MonthlyCharts = lazy(() => import("@/components/admin/MonthlyCharts"));
+const BookingsTenancies = lazy(() => import("@/components/admin/BookingsTenancies"));
+import { klToday } from "@/lib/kl-date";
+import { useOps } from "@/lib/ops-store";
 
 const TASK_LABEL: Record<string, string> = {
   agreement: "Agreements",
@@ -34,9 +31,9 @@ export const Route = createFileRoute("/admin/")({
   head: () => ({
     meta: [
       { title: "Revenue overview | Brachtia Homes staff" },
-      { name: "description", content: "Brachtia Homes staff revenue overview, rent forecast and deposits held." },
+      { name: "description", content: "Brachtia Homes staff revenue overview, rent due, bookings and deposits held." },
       { property: "og:title", content: "Revenue overview | Brachtia Homes staff" },
-      { property: "og:description", content: "Brachtia Homes staff revenue overview, rent forecast and deposits held." },
+      { property: "og:description", content: "Brachtia Homes staff revenue overview, rent due, bookings and deposits held." },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary" },
       { name: "robots", content: "noindex, nofollow" },
@@ -56,6 +53,9 @@ function Dashboard() {
     queryFn: () => adminWorkQueue(),
   });
   const ops = useOps();
+  // the Property filter: "" is every residence (Dani, 1 Dec 2026)
+  const [property, setProperty] = useState("");
+  const places = usePlaces();
   const openTasks = ops.tasks.filter((t) => t.status === "open");
   const toBook = ((data as any)?.checkinsToBook ?? []) as {
     id: string;
@@ -69,12 +69,30 @@ function Dashboard() {
 
   return (
     <div className="mx-auto max-w-5xl space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-brand-deep">Revenue overview</h1>
-        <p className="text-sm text-muted-foreground">What is held now and what is due next.</p>
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold text-brand-deep">Revenue overview</h1>
+          <p className="text-sm text-muted-foreground">What is held now and what is due next.</p>
+        </div>
+        <label className="flex items-center gap-2 text-sm font-medium text-muted-foreground">
+          Property
+          <Dropdown
+            value={property}
+            onChange={(e) => setProperty(e.target.value)}
+            aria-label="Filter the dashboard by property"
+            className="h-9 min-w-56 rounded-full border border-border bg-card px-3 text-sm"
+          >
+            <option value="">All properties</option>
+            {(places.data?.residences ?? []).map((r) => (
+              <option key={r.id} value={r.id}>
+                {r.name}
+              </option>
+            ))}
+          </Dropdown>
+        </label>
       </div>
 
-      <MoneyCards />
+      <MoneyCards property={property} />
 
       {/* the day-to-day counts: kept small, below the money */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
@@ -195,71 +213,20 @@ function Metric({
   );
 }
 
-/** A row of choices, one pressed - buttons, so the keyboard reaches them. */
-function Toggle<T extends string>({
-  label,
-  options,
-  value,
-  onChange,
-}: {
-  label: string;
-  options: { value: T; label: string }[];
-  value: T;
-  onChange: (v: T) => void;
-}) {
-  return (
-    <div className="flex items-center gap-2">
-      <span className="text-xs text-muted-foreground" aria-hidden>
-        {label}
-      </span>
-      <div
-        role="group"
-        aria-label={label}
-        className="flex flex-wrap rounded-full border border-border p-0.5 text-xs"
-      >
-        {options.map((o) => (
-          <button
-            key={o.value}
-            type="button"
-            aria-pressed={value === o.value}
-            onClick={() => onChange(o.value)}
-            className={`rounded-full px-2.5 py-1 font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/50 ${value === o.value ? "bg-brand-deep text-white" : "text-muted-foreground hover:text-foreground"}`}
-          >
-            {o.label}
-          </button>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-// the parts of the deposits bar: the brand's greens, named beside the bar so colour is never the only key
-const DEPOSIT_SHADE = {
-  security: "bg-brand-deep",
-  utility: "bg-brand",
-  access: "bg-emerald-300",
-  other: "bg-muted-foreground/40",
-} as const;
-
 /**
- * Money at a glance (12 Oct 2026): the rent due next, first and largest, then
- * the deposits held. Built from the same panel as Collections; orange is kept
- * for rent falling due.
+ * Money at a glance: the three money cards and the two monthly charts, then
+ * Bookings & Tenancies beside the rent due by month (1 Dec 2026). Every card
+ * reads only the property chosen.
  */
-function MoneyCards() {
+function MoneyCards({ property }: { property: string }) {
   const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ["admin", "dashboard-money"],
     queryFn: () => dashboardMoney(),
   });
-  const [by, setBy] = useState<Grouping>("month");
-  const [freq, setFreq] = useState<FrequencyFilter>("all");
-  const today = new Date().toISOString().slice(0, 10);
-  const forecast = rentForecast(data?.rent ?? [], today, by, freq);
-  const held = depositsHeld(data?.deposits ?? []);
-  const peak = Math.max(1, ...forecast.periods.map((p) => p.amount));
-  const cycleName = bucketLabel(nextCycleMonth(today), true);
-  const freqOptions = frequencyOptions(data?.rent ?? [], today);
-  const freqName = (freqOptions.find((f) => f.value === freq)?.label ?? "").toLowerCase();
+  const keep = useKeep(property);
+  // Malaysia's date, not London's - before 8 a.m. they differ (kl-date.ts)
+  const today = klToday();
+  const shown = data ? moneyIn(data, keep) : undefined;
 
   if (isError)
     return (
@@ -274,131 +241,17 @@ function MoneyCards() {
     );
 
   return (
-    <div className="grid gap-4 lg:grid-cols-3">
-      <Panel className="lg:col-span-2">
-        <p className="text-sm font-semibold text-brand-deep">Rent due in {cycleName}</p>
-        <p className="mt-1 text-4xl font-bold tabular-nums text-amber-700">
-          {isLoading ? "—" : money(forecast.next.amount)}
-        </p>
-        <p className="mt-1 text-xs text-muted-foreground">
-          {isLoading
-            ? "Loading…"
-            : `${forecast.next.count} invoice${forecast.next.count === 1 ? "" : "s"}${freq === "all" ? "" : ` · ${freqName} only`}`}{" "}
-          · billed and scheduled rent invoices, by due date
-        </p>
-
-        <div className="mt-5 space-y-2 border-t border-border pt-4">
-          <p className="text-xs font-semibold text-brand-deep">Forecast</p>
-          <div className="flex flex-wrap gap-x-4 gap-y-2">
-            <Toggle
-              label="Show by"
-              value={by}
-              onChange={setBy}
-              options={[
-                { value: "month", label: "Month" },
-                { value: "quarter", label: "Quarter" },
-              ]}
-            />
-            <Toggle
-              label="Residents who pay"
-              value={freq}
-              onChange={setFreq}
-              options={freqOptions}
-            />
-          </div>
-        </div>
-        <div className="mt-3 space-y-2.5">
-          {isLoading ? (
-            <p className="text-xs text-muted-foreground">Loading…</p>
-          ) : forecast.periods.length === 0 ? (
-            <p className="rounded-xl bg-muted px-3 py-4 text-center text-xs text-muted-foreground">
-              No rent due from {cycleName} on{freq === "all" ? "" : ` for ${freqName} residents`}.
-              Rent appears here once a resident's rent schedule is set.
-            </p>
-          ) : (
-            <ul className="space-y-2.5">
-              {forecast.periods.map((p) => (
-                <li
-                  key={p.key}
-                  className="grid grid-cols-[4.5rem_1fr_8.5rem] sm:grid-cols-[5.5rem_1fr_10rem] items-center gap-3 text-xs"
-                >
-                  <span className="text-muted-foreground">
-                    {p.label}
-                    {p.partial ? (
-                      <span className="block text-[10px]">from {bucketLabel(forecast.cycle)}</span>
-                    ) : null}
-                  </span>
-                  <span className="h-2 overflow-hidden rounded-full bg-muted" aria-hidden>
-                    <span
-                      className="block h-full rounded-full bg-amber-500"
-                      style={{ width: `${Math.max(2, Math.round((p.amount / peak) * 100))}%` }}
-                    />
-                  </span>
-                  <span className="text-right tabular-nums">
-                    <span className="font-semibold text-brand-deep">{money(p.amount)}</span>
-                    <span className="ml-1.5 text-muted-foreground">· {p.count}</span>
-                  </span>
-                </li>
-              ))}
-              {/* the bars add up to this - the same invoices, however they are grouped */}
-              <li className="grid grid-cols-[4.5rem_1fr_8.5rem] items-center gap-3 border-t border-border pt-2.5 text-xs sm:grid-cols-[5.5rem_1fr_10rem]">
-                <span className="font-semibold text-brand-deep">Total</span>
-                <span className="text-muted-foreground">from {bucketLabel(forecast.cycle)}</span>
-                <span className="text-right tabular-nums">
-                  <span className="font-semibold text-brand-deep">
-                    {money(forecast.total.amount)}
-                  </span>
-                  <span className="ml-1.5 text-muted-foreground">· {forecast.total.count}</span>
-                </span>
-              </li>
-            </ul>
-          )}
-        </div>
-      </Panel>
-
-      <Panel
-        title="Deposits held"
-        description="Refundable deposits paid by residents who have not checked out."
-      >
-        <p className="text-3xl font-bold tabular-nums text-brand-deep">
-          {isLoading ? "—" : money(held.total)}
-        </p>
-        {held.total > 0 ? (
-          <div
-            className="mt-3 flex h-2.5 overflow-hidden rounded-full bg-muted"
-            role="img"
-            aria-label="How the deposits held are made up"
-          >
-            {DEPOSIT_KINDS.filter((k) => held.byKind[k] > 0).map((k) => (
-              <span
-                key={k}
-                className={DEPOSIT_SHADE[k]}
-                style={{ width: `${(held.byKind[k] / held.total) * 100}%` }}
-              />
-            ))}
-          </div>
-        ) : null}
-        <ul className="mt-4 space-y-2 text-xs">
-          {DEPOSIT_KINDS.filter((k) => k !== "other" || held.byKind.other > 0).map((k) => (
-            <li key={k} className="flex items-center justify-between gap-3">
-              <span className="flex items-center gap-2 text-muted-foreground">
-                <span className={`size-2 rounded-full ${DEPOSIT_SHADE[k]}`} aria-hidden />
-                {DEPOSIT_LABEL[k]}
-              </span>
-              <span className="whitespace-nowrap tabular-nums">
-                <span className="font-semibold text-brand-deep">
-                  {isLoading ? "—" : money(held.byKind[k])}
-                </span>
-                {held.total > 0 ? (
-                  <span className="ml-1.5 text-muted-foreground">
-                    {Math.round((held.byKind[k] / held.total) * 100)}%
-                  </span>
-                ) : null}
-              </span>
-            </li>
-          ))}
-        </ul>
-      </Panel>
+    <div className="space-y-4">
+      <RevenueCards data={shown} isLoading={isLoading} today={today} />
+      <Suspense fallback={null}>
+        <MonthlyCharts today={today} property={property} />
+      </Suspense>
+      <div className="grid items-start gap-4 lg:grid-cols-[1.25fr_0.9fr]">
+        <Suspense fallback={null}>
+          <BookingsTenancies today={today} property={property} />
+        </Suspense>
+        <RentDueSchedule invoices={shown?.invoices ?? []} isLoading={isLoading} today={today} />
+      </div>
     </div>
   );
 }

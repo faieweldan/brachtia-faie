@@ -2,6 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { getRequest } from "@tanstack/react-start/server";
 import { z } from "zod";
 import { klToday } from "@/lib/kl-date";
+import { DEPOSIT_APPLIED_METHOD } from "@/lib/payment-methods";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -614,7 +615,7 @@ async function applyPayment(sb: any, inv: any, amount: number, reference: string
       invoiceId: inv.id,
       amount,
       paidOn: klToday(),
-      method: "Deposit applied",
+      method: DEPOSIT_APPLIED_METHOD,
       reference,
       proofPath: "",
       description: "Deposit applied at checkout",
