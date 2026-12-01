@@ -57,6 +57,9 @@ export function paymentMissing(p: { method: string; reference: string; proofPath
 /** Credit applied by the system, never typed by staff (account-credit.server.ts). */
 export const CREDIT_METHOD = "Account credit";
 
+/** A deposit applied to an invoice at checkout, by the system (checkout.functions.ts). */
+export const DEPOSIT_APPLIED_METHOD = "Deposit applied";
+
 /**
  * Whether staff can amend a payment made this way (28 Oct 2026). Account
  * credit is applied by the system, so it is corrected where it came from; the

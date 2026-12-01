@@ -22,6 +22,18 @@ export function liveInvoices(supabase: any, columns = "*") {
 }
 
 /**
+ * The move-in invoice, on a row already read: an initial invoice that still
+ * stands, and not a difference Update Tenancy invoiced later. The same choice
+ * initialInvoiceFor (rent-schedule.server.ts) makes in its query; the
+ * dashboard reads it from invoices it already has (1 Dec 2026).
+ */
+export const isMoveInInvoice = (i: { invoice_type?: string; status?: string; notes?: string | null }) =>
+  i.invoice_type === "initial" &&
+  i.status !== "void" &&
+  i.status !== "scheduled" &&
+  !String(i.notes ?? "").startsWith(IP_DIFFERENCE_NOTE);
+
+/**
  * Turn every scheduled invoice whose billing day has come into an issued one,
  * with its number. Run before billing is read, so what is owed is always current
  * without anything running on a timer. A database without the function yet

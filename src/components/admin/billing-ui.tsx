@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
 import { TONE, collectedPct, type Tone } from "@/lib/billing-tone";
+import { money } from "@/lib/ops-store";
 
 /**
  * The pieces both money pages are built from - a resident's Payments tab and
@@ -53,6 +54,59 @@ export function PaidBar({ pct, small = false }: { pct: number; small?: boolean }
         style={{ width: `${pct}%` }}
       />
     </div>
+  );
+}
+
+/** One part of a SplitBar: its name, its money and its colour (a bg- class). */
+export type BarPart = { key: string; label: string; amount: number; color: string };
+
+/**
+ * A whole split into parts: one bar, and a key under it naming each part, so
+ * colour is never the only key (dashboard money cards, 1 Dec 2026). The
+ * percentages are of the parts' own sum. `amounts={false}` shows the share only.
+ */
+export function SplitBar({
+  parts,
+  label,
+  amounts = true,
+  format = money,
+}: {
+  parts: BarPart[];
+  label: string;
+  amounts?: boolean;
+  /** how an amount reads - money, or a count */
+  format?: (n: number) => string;
+}) {
+  const total = parts.reduce((n, p) => n + Math.max(0, p.amount), 0);
+  const pct = (n: number) => `${total > 0 ? ((Math.max(0, n) / total) * 100).toFixed(1) : "0.0"}%`;
+  return (
+    <>
+      <div className="mt-4 flex h-2.5 overflow-hidden rounded-full bg-muted" role="img" aria-label={label}>
+        {total > 0
+          ? parts.map((p) =>
+              p.amount > 0 ? <span key={p.key} className={p.color} style={{ width: pct(p.amount) }} /> : null,
+            )
+          : null}
+      </div>
+      {/* with amounts: one row per part, the money lined up on the right; shares only: one line */}
+      <ul className={`mt-2.5 text-xs ${amounts ? "space-y-1.5" : "flex flex-wrap gap-x-4 gap-y-1.5"}`}>
+        {parts.map((p) => (
+          <li key={p.key} className="flex items-center justify-between gap-3 whitespace-nowrap tabular-nums">
+            <span className="flex items-center gap-1.5 text-muted-foreground">
+              <span className={`size-2 shrink-0 rounded-sm ${p.color}`} aria-hidden />
+              {p.label}
+              {amounts ? null : <span className="font-semibold text-brand-deep">{pct(p.amount)}</span>}
+            </span>
+            {amounts ? (
+              <span>
+                <span className="font-semibold text-brand-deep">{format(p.amount)}</span>
+                <span className="ml-1.5 inline-block w-12 text-right text-muted-foreground">{pct(p.amount)}</span>
+              </span>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+    </>
   );
 }
 

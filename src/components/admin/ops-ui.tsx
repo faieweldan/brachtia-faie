@@ -542,3 +542,32 @@ export function Stat({ label, value, tone = "" }: { label: string; value: string
     </div>
   );
 }
+
+/** A row of choices, one pressed - buttons, so the keyboard reaches them (the dashboard's toggles). */
+export function PillToggle<T extends string>({
+  label,
+  options,
+  value,
+  onChange,
+}: {
+  label: string;
+  options: { value: T; label: string }[];
+  value: T;
+  onChange: (v: T) => void;
+}) {
+  return (
+    <div role="group" aria-label={label} className="flex flex-wrap rounded-full border border-border p-0.5 text-xs">
+      {options.map((o) => (
+        <button
+          key={o.value}
+          type="button"
+          aria-pressed={value === o.value}
+          onClick={() => onChange(o.value)}
+          className={`rounded-full px-2.5 py-1 font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/50 ${value === o.value ? "bg-brand-deep text-white" : "text-muted-foreground hover:text-foreground"}`}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}

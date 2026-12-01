@@ -42,6 +42,8 @@ export type CreditEntry = {
   depositLabel?: string;
   /** the Update Tenancy event it came from */
   eventId?: string;
+  /** whose it is - a list read for many residents at once needs it (dashboard, 1 Dec 2026) */
+  residentId?: string;
   /** the event was cancelled: the credit is taken back, kept here for the record */
   reversedAt?: string;
   reversedReason?: string;
@@ -155,6 +157,7 @@ const toEntry = (r: any): CreditEntry => ({
   ...(r.deposit_key ? { depositKey: String(r.deposit_key) } : {}),
   ...(r.deposit_label ? { depositLabel: String(r.deposit_label) } : {}),
   ...(r.event_id ? { eventId: String(r.event_id) } : {}),
+  ...(r.resident_id ? { residentId: String(r.resident_id) } : {}),
   ...(r.reversed_at
     ? { reversedAt: String(r.reversed_at), reversedReason: String(r.reversed_reason ?? "") }
     : {}),
