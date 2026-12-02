@@ -1392,6 +1392,7 @@ function CheckInLine({ residentId, canRecord }: { residentId: string; canRecord:
   const today = klToday();
   const [on, setOn] = useState("");
   const [slot, setSlot] = useState("12:00");
+  const [by, setBy] = useState("");
   const [busy, setBusy] = useState(false);
   if (!data) return null;
   const when = data.on
@@ -1401,7 +1402,7 @@ function CheckInLine({ residentId, canRecord }: { residentId: string; canRecord:
   async function save() {
     setBusy(true);
     try {
-      await recordCheckIn({ data: { residentId, on, slot } });
+      await recordCheckIn({ data: { residentId, on, slot, by } });
       toast.success("Check-in recorded - the room is now Occupied");
       setRecording(false);
       // the bed, the resident's status and the appointment all moved
@@ -1427,7 +1428,7 @@ function CheckInLine({ residentId, canRecord }: { residentId: string; canRecord:
         }`}
       >
         {data.arrived
-          ? `Checked in · ${when}`
+          ? `Checked in · ${when}${data.by ? ` · by ${data.by}` : ""}`
           : data.status === "booked"
             ? `Booked · ${when}`
             : data.status === "remind"
@@ -1444,7 +1445,8 @@ function CheckInLine({ residentId, canRecord }: { residentId: string; canRecord:
             aria-label="Check-in time"
             className="h-8 rounded-md border border-input bg-background px-2 text-sm"
           />
-          <Button size="sm" className="h-8" disabled={!on || busy} onClick={() => void save()}>
+          <StaffPicker value={by} onChange={setBy} className="h-8 min-w-36 text-sm" />
+          <Button size="sm" className="h-8" disabled={!on || !by || busy} onClick={() => void save()}>
             {busy ? "Saving…" : "Save"}
           </Button>
           <Button size="sm" variant="ghost" className="h-8" onClick={() => setRecording(false)}>
@@ -1457,6 +1459,7 @@ function CheckInLine({ residentId, canRecord }: { residentId: string; canRecord:
           onClick={() => {
             setOn(data.on && data.on <= today ? data.on : today);
             if (data.slot) setSlot(data.slot);
+            setBy(data.by);
             setRecording(true);
           }}
           className="text-xs text-brand-deep underline underline-offset-2 hover:no-underline"
