@@ -123,6 +123,24 @@ async function moveFloor(sb: any, tenancyId: string, tenancyStart: string): Prom
   return earliestMoveOn(today, tenancyStart, String(oldestOpen?.period_start ?? "").slice(0, 10));
 }
 
+/** the residence a unit is in */
+async function residenceOfUnit(sb: any, unitId: string | null | undefined): Promise<string> {
+  if (!unitId) return "";
+  const { data } = await sb.from("units").select("residence_id").eq("id", unitId).maybeSingle();
+  return String(data?.residence_id ?? "");
+}
+
+/** each residence's card form and Schedule B charges, by its id - what a move into it is priced by */
+async function residenceTerms(sb: any) {
+  const { hasCardFormAt } = await import("@/lib/template-versions.server");
+  const { residenceCharges } = await import("@/lib/charges.server");
+  const { data } = await sb.from("residences").select("id");
+  const out: Record<string, { hasCardForm: boolean; charges: Awaited<ReturnType<typeof residenceCharges>>["charges"] }> = {};
+  for (const r of (data ?? []) as any[])
+    out[String(r.id)] = { hasCardForm: await hasCardFormAt(sb, r.id), charges: (await residenceCharges(sb, r.id)).charges };
+  return out;
+}
+
 export const getTenancyChangeBasis = createServerFn({ method: "GET" })
   .inputValidator((d) => z.object({ residentId: z.string().uuid() }).parse(d))
   .handler(async ({ data }) => {
@@ -165,6 +183,8 @@ export const getTenancyChangeBasis = createServerFn({ method: "GET" })
       hasCardForm: await (await import("@/lib/template-versions.server")).hasCardForm(sb, data.residentId),
       // the residence's Schedule B prices, for the fixed fees the review shows
       charges: (await (await import("@/lib/charges.server")).residentCharges(sb, data.residentId)).charges,
+      // the same two for every residence - a move is priced by the one it goes to (2 Dec 2026)
+      byResidence: await residenceTerms(sb),
       roomTypes: ((types ?? []) as any[]).map((r) => ({ code: String(r.code ?? ""), residence_id: r.residence_id ?? undefined, unit_type: r.unit_type ?? undefined, occupancies: r.occupancies ?? undefined, rent: r.rent ?? undefined })),
     };
   });
@@ -253,7 +273,10 @@ export const applyTenancyChange = createServerFn({ method: "POST" })
 async function planChangeWith(sb: any, data: PlanRequest) {
   const T = await import("@/lib/tenancy-change");
   const E = await import("@/lib/tenancy-events.server");
-  const flags = T.changeFlags(data.change);
+  // a move to another residence (Dani, 2 Dec 2026): both residences read here, from the units
+  const oldResidenceId = await residenceOfUnit(sb, data.change.oldUnitId);
+  const newResidenceId = data.moveTo ? await residenceOfUnit(sb, data.moveTo.unitId) : oldResidenceId;
+  const flags = T.changeFlags({ ...data.change, oldResidenceId, newResidenceId });
   if (data.change.newEnd < data.change.oldEnd)
     throw new Error("A shorter tenancy is a checkout - Early termination.");
   if (!T.anyChange(flags)) throw new Error("Nothing has changed.");
@@ -275,16 +298,6 @@ async function planChangeWith(sb: any, data: PlanRequest) {
     data.change.newEnd > data.change.oldEnd ? data.change.newEnd : data.change.oldEnd;
   if (T.isMove(flags) && data.moveOn > finalEnd)
     throw new Error("The effective date is after the tenancy ends.");
-  // a move to another residence waits until its agreement and card templates exist (7 Oct 2026)
-  if (data.moveTo) {
-    const residenceOf = async (unitId: string) =>
-      String(
-        (await sb.from("units").select("residence_id").eq("id", unitId).maybeSingle()).data
-          ?.residence_id ?? "",
-      );
-    if ((await residenceOf(data.moveTo.unitId)) !== (await residenceOf(data.change.oldUnitId)))
-      throw new Error("A move to another residence is not available yet.");
-  }
   const plan = T.planEvents(flags, data.moveOn, data.change.oldEnd);
   if (plan.length !== data.events.length || plan.some((p, i) => p.date !== data.events[i]!.date))
     throw new Error("The change was read differently - close the window and start again.");
@@ -295,9 +308,11 @@ async function planChangeWith(sb: any, data: PlanRequest) {
       `An earlier change is still scheduled: ${open.map((o) => `${o.name}, ${o.date}`).join("; ")}.`,
     );
 
-  // a residence without a card form gets no new form and no new-card fee (hasCardForm, 28 Oct 2026)
-  const { hasCardForm } = await import("@/lib/template-versions.server");
-  const cardForm = await hasCardForm(sb, data.residentId);
+  // a residence without a card form gets no new form and no new-card fee (hasCardForm, 28 Oct 2026) -
+  // the residence the room is in: a move's new one (2 Dec 2026)
+  const { hasCardFormAt } = await import("@/lib/template-versions.server");
+  const cardFormBefore = await hasCardFormAt(sb, oldResidenceId);
+  const cardForm = newResidenceId === oldResidenceId ? cardFormBefore : await hasCardFormAt(sb, newResidenceId);
   const docsFor = (f: Parameters<typeof T.documentsFor>[0]) => {
     const d = T.documentsFor(f);
     return { ...d, accessCard: d.accessCard && cardForm };
@@ -322,15 +337,21 @@ async function planChangeWith(sb: any, data: PlanRequest) {
     await rentInForce(sb, data.residentId, data.tenancyId, shiftDate(plan[0]!.date, { days: -1 }))
   ).rent;
   let heldDeposits = await heldNow(sb, data.residentId);
-  // the fixed fees at the residence's Schedule B prices - read only when an event moves the resident
+  // the fixed fees at the Schedule B prices of the residence moved to - read only when an event moves the resident
   const residence = plan.some((p) => T.isMove(p.flags))
-    ? await (await import("@/lib/charges.server")).unitCharges(sb, data.change.oldUnitId)
+    ? await (await import("@/lib/charges.server")).residenceCharges(sb, newResidenceId)
     : { residenceName: "", charges: [] };
   const priced = plan.map((p, i) => {
     const e = data.events[i]!;
     const d = T.eventDeposits(
       heldDeposits,
-      { ...e.required, card_deposit: heldDeposits.card_deposit },
+      {
+        ...e.required,
+        // the card follows the building: none there - the deposit goes to credit against this IP (2 Dec 2026)
+        card_deposit: T.isMove(p.flags)
+          ? T.requiredCardDeposit(heldDeposits.card_deposit, cardFormBefore, cardForm, e.required.card_deposit)
+          : heldDeposits.card_deposit,
+      },
       e.waived,
     );
     heldDeposits = d.heldAfter;
@@ -365,7 +386,7 @@ export async function applyTenancyChangeWith(sb: any, data: TenancyChangeRequest
   const { T, E, flags, today, finalEnd, plan, documents, priced } = planned;
   void today;
   // a new agreement or a revised schedule is signed for Brachtia by the approver (Dani, 4 Nov 2026)
-  if (plan.some((p) => { const d = T.documentsFor(p.flags); return d.newAgreement || d.scheduleA || d.scheduleC; }))
+  if (plan.some((p) => { const d = T.documentsFor(p.flags); return d.newAgreement || T.scheduleTypes(d).length > 0; }))
     await requireSigner(sb, data.approvedBy);
   // the review showed figures: they must still be the figures (15 Oct 2026)
   if (data.previewKey && (await previewOf(sb, data, planned)).key !== data.previewKey)

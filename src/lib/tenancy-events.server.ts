@@ -385,24 +385,36 @@ async function agreementMadeFor(sb: any, residentId: string, ev: TenancyEvent): 
 async function makeDocuments(sb: any, residentId: string, ev0: TenancyEvent) {
   const { renewAgreementWith, reviseScheduleWith } = await import("@/lib/tenancy-docs.functions");
   const ev = { ...ev0, mergeValues: await eventMergeValues(sb, residentId, ev0) };
+  const { scheduleTypes } = await import("@/lib/tenancy-change");
+  // made on the templates of the residence the room is in - a move's new one (Dani, 2 Dec 2026)
+  const residenceId = ev.moveTo?.unitId
+    ? String((await sb.from("units").select("residence_id").eq("id", ev.moveTo.unitId).maybeSingle()).data?.residence_id ?? "") || undefined
+    : undefined;
   if (ev.plan.newAgreement) {
     ev0.madeAgreementId ||=
       (await agreementMadeFor(sb, residentId, ev0)) ??
       (await renewAgreementWith(sb, { residentId, tenancyId: ev.tenancyId, mergeValues: ev.mergeValues, periodStart: ev.date, periodEnd: ev.periodEnd })).agreementId;
-  } else if (ev.plan.scheduleA || ev.plan.scheduleC) {
+  } else if (scheduleTypes(ev.plan).length) {
     // fixed on confirm - a renewal earlier in the request leaves its own agreement as the latest
     const { data: latest } = ev.agreementId
       ? { data: null }
       : await sb.from("tenancy_agreements").select("id").eq("resident_id", residentId).order("created_at", { ascending: false }).limit(1).maybeSingle();
     const agreementId = ev.agreementId || latest?.id;
     if (agreementId) {
-      if (ev.plan.scheduleA) await reviseScheduleWith(sb, { agreementId, docType: "sched_a", mergeValues: ev.mergeValues, periodEnd: ev.periodEnd });
-      if (ev.plan.scheduleC) await reviseScheduleWith(sb, { agreementId, docType: "sched_c", mergeValues: ev.mergeValues });
+      for (const docType of scheduleTypes(ev.plan))
+        await reviseScheduleWith(sb, {
+          agreementId,
+          docType,
+          mergeValues: ev.mergeValues,
+          residenceId,
+          // Schedule A carries the period
+          ...(docType === "sched_a" ? { periodEnd: ev.periodEnd } : {}),
+        });
     }
   }
   if (ev.plan.accessCard) {
     const { makeCardForm } = await import("@/lib/access-card.functions");
-    await makeCardForm(sb, residentId, "Unit Change");
+    await makeCardForm(sb, residentId, "Unit Change", undefined, residenceId);
   }
 }
 
@@ -919,7 +931,7 @@ async function cancelDocuments(sb: any, residentId: string, ev: TenancyEvent) {
     const ids = ((ags ?? []) as any[]).map((a) => a.id);
     if (ids.length) await sb.from("agreement_documents").update({ status: "cancelled" }).in("agreement_id", ids);
   } else if (ev.agreementId) {
-    const types = [...(ev.plan.scheduleA ? ["sched_a"] : []), ...(ev.plan.scheduleC ? ["sched_c"] : [])];
+    const types = (await import("@/lib/tenancy-change")).scheduleTypes(ev.plan);
     if (types.length) await sb.from("agreement_documents").update({ status: "cancelled" }).eq("agreement_id", ev.agreementId).in("doc_type", types).gte("created_at", from);
   }
   if (ev.plan.accessCard) await sb.from("access_card_forms").update({ status: "cancelled" }).eq("resident_id", residentId).gte("created_at", from).neq("status", "returned");

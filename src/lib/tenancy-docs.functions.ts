@@ -6,7 +6,7 @@ import type {
   AgreementDocType,
   TenancyAgreement,
 } from "@/lib/tenancy-docs";
-import type { DocumentPlan } from "@/lib/tenancy-change";
+import { scheduleTypes, type DocumentPlan } from "@/lib/tenancy-change";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -40,11 +40,12 @@ const TEMPLATE_KEY: Record<string, string> = {
 };
 
 /** The Active template version of each document, for this resident's residence. */
-export const templateVersionsFor = (db: any, residentId: string) => versions(db, residentId);
+export const templateVersionsFor = (db: any, residentId: string, residenceId?: string | null) => versions(db, residentId, residenceId);
 
-async function versions(db: any, residentId: string): Promise<Record<string, string>> {
+async function versions(db: any, residentId: string, residenceId?: string | null): Promise<Record<string, string>> {
   const { activeVersions, residenceIdOf } = await import("@/lib/template-versions.server");
-  const byKey = await activeVersions(db, await residenceIdOf(db, residentId));
+  // a residence named by the caller wins: a move's documents are the new residence's (2 Dec 2026)
+  const byKey = await activeVersions(db, residenceId || (await residenceIdOf(db, residentId)));
   // Settings names the templates differently from the document types
   const out: Record<string, string> = {};
   for (const [type, key] of Object.entries(TEMPLATE_KEY)) out[type] = byKey[key]?.id ?? "";
@@ -319,6 +320,8 @@ type ReviseInput = {
   mergeValues: Record<string, string>;
   periodStart?: string;
   periodEnd?: string;
+  /** the residence whose templates it is made on - a move's new one; absent: the resident's */
+  residenceId?: string | undefined;
 };
 
 export const reviseSchedule = createServerFn({ method: "POST" })
@@ -364,7 +367,7 @@ export async function reviseScheduleWith(db: any, data: ReviseInput) {
 
     const today = new Date().toISOString().slice(0, 10);
     const { data: ag } = await db.from("tenancy_agreements").select("resident_id").eq("id", data.agreementId).maybeSingle();
-    const tv = await versions(db, ag?.resident_id ?? "");
+    const tv = await versions(db, ag?.resident_id ?? "", data.residenceId);
     const { error: iErr } = await db.from("agreement_documents").insert({
       agreement_id: data.agreementId,
       doc_type: data.docType,
@@ -565,10 +568,7 @@ export function planDocumentSteps(
         versions: new Map(renewal.docTypes.map((t) => [t, 1])),
       };
     }
-    for (const t of [
-      ...(e.plan.scheduleA ? ["sched_a"] : []),
-      ...(e.plan.scheduleC ? ["sched_c"] : []),
-    ]) {
+    for (const t of scheduleTypes(e.plan)) {
       const label = DOC_LABEL[t]!;
       if (!current)
         return fail(
