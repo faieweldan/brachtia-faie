@@ -30,10 +30,45 @@ export const SOLD_AS_SINGLE_MARK = "Sold as single";
  * card, the resident page, and the Occupancy in their agreement. Every place
  * that describes a placement asks here instead.
  */
+type SoldBed = {
+  id?: string | undefined;
+  holdFor?: string | null | undefined;
+  hold_for?: string | null | undefined;
+  /** the bed's own resident's tenancy let_whole (Bed.letWhole) - read on screens; absent on a raw row */
+  letWhole?: boolean | undefined;
+  residentId?: string | null | undefined;
+};
 type SoldRoom = {
   occupancy?: string | null | undefined;
-  beds?: { holdFor?: string | null | undefined; hold_for?: string | null | undefined }[] | null | undefined;
+  beds?: SoldBed[] | null | undefined;
 };
+
+const marked = (b: SoldBed) => (b.holdFor ?? b.hold_for) === SOLD_AS_SINGLE_MARK;
+
+/**
+ * The room is let whole, read from the room (Dani, 2 Dec 2026). The tenancy's
+ * let_whole on its resident's bed is the record; the "Sold as single" mark on
+ * the other bed is only a fallback for a resident with no tenancy on the bed.
+ * Before, screens read only the mark: Moayed has B-09-01 Room A as a single
+ * (his agreement says Single, RM1,200), Twin 2 carried no mark, and his page
+ * said "Twin 1" while Homes offered Twin 2 as Vacant.
+ */
+function roomLetWhole(room: SoldRoom | null | undefined) {
+  const beds = room?.beds ?? [];
+  const recorded = beds.filter((b) => typeof b.letWhole === "boolean");
+  return recorded.length ? recorded.some((b) => b.letWhole) : beds.some(marked);
+}
+
+/**
+ * The bed is the other half of a room let whole - not a bed anyone can be in:
+ * the marked bed, or, in a room whose resident's tenancy has it whole, the bed
+ * with nobody of its own. One rule for the labels, Homes rows and bed lists.
+ */
+export function otherHalf(room: SoldRoom | null | undefined, bed: SoldBed) {
+  if (marked(bed)) return true;
+  if (bed.residentId || bed.letWhole) return false;
+  return (room?.beds ?? []).some((o) => o.id !== bed.id && o.letWhole === true);
+}
 
 /**
  * The room is let whole. `letWhole` is the placement's own record of it
@@ -41,8 +76,7 @@ type SoldRoom = {
  * wins whenever the caller has it; only a placement read without it (a
  * resident seated on the bed) falls back to the mark on the other bed.
  */
-export const soldWhole = (room: SoldRoom | null | undefined, letWhole?: boolean | undefined) =>
-  letWhole ?? !!room?.beds?.some((b) => (b.holdFor ?? b.hold_for) === SOLD_AS_SINGLE_MARK);
+export const soldWhole = (room: SoldRoom | null | undefined, letWhole?: boolean | undefined) => letWhole ?? roomLetWhole(room);
 
 /** "single" for a twin room let whole; otherwise the room's own occupancy */
 export const soldOccupancy = (room: SoldRoom | null | undefined, letWhole?: boolean | undefined) =>
@@ -55,9 +89,10 @@ export const soldOccupancyLabel = (room: SoldRoom | null | undefined, letWhole?:
 /** the bed as the resident has it: "Single" for a twin room let whole, else its label ("Twin 1") */
 export const soldBedLabel = (
   room: SoldRoom | null | undefined,
-  bed: { label?: string | null | undefined } | null | undefined,
+  bed: (SoldBed & { label?: string | null | undefined }) | null | undefined,
   letWhole?: boolean | undefined,
-) => (room?.occupancy === "twin" && soldWhole(room, letWhole) ? "Single" : String(bed?.label ?? ""));
+  // the bed's own resident's record before the room's: the caller's, then the bed's (2 Dec 2026)
+) => (room?.occupancy === "twin" && soldWhole(room, letWhole ?? bed?.letWhole) ? "Single" : String(bed?.label ?? ""));
 
 export type Claim = {
   bedId: string;
@@ -462,9 +497,8 @@ export function bedStays(bed: Bed, residents: Resident[]): BedStay[] {
 }
 
 /** A room as sold, for a list of who is in it: "Single (whole room)", "Twin" or "Single". */
-export const roomShapeLabel = (room: { occupancy?: string | null | undefined; beds?: { holdFor?: string | null | undefined }[] | null | undefined }) =>
+export const roomShapeLabel = (room: SoldRoom) =>
   room.occupancy === "twin" && soldWhole(room) ? "Single (whole room)" : room.occupancy === "twin" ? "Twin" : "Single";
 
-/** The beds people can be in - a room let whole's other bed only carries the Sold-as-single mark. */
-export const bedsForPeople = <B extends { holdFor?: string | null | undefined }>(room: { beds: B[] }) =>
-  room.beds.filter((b) => b.holdFor !== SOLD_AS_SINGLE_MARK);
+/** The beds people can be in - not a room let whole's other half (otherHalf). */
+export const bedsForPeople = <B extends SoldBed>(room: { beds: B[] }) => room.beds.filter((b) => !otherHalf(room, b));
