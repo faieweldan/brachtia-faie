@@ -1,4 +1,5 @@
-import { isSoldAsSingle, isUnitSlot, type Bed, type BedRow, type Unit, type UnitRoom } from "@/lib/ops-store";
+import { isUnitSlot, type Bed, type BedRow, type Unit, type UnitRoom } from "@/lib/ops-store";
+import { otherHalf } from "@/lib/placement";
 import { roomOffer } from "@/lib/room-offer";
 
 /**
@@ -162,8 +163,9 @@ export function listedAsSingle(room: UnitRoom, roomTypes: SiteRoomType[]) {
  * counted with that person's row - never alone as "Reserved" with no name and
  * a Release button (The Arc: 60 of "Reserved · 66"; Dani, 24 Nov 2026).
  */
-export function ownRow(bed: Bed) {
-  return !isSoldAsSingle(bed);
+export function ownRow(bed: Bed, room: UnitRoom) {
+  // the record first, the mark as a fallback - otherHalf (2 Dec 2026)
+  return !otherHalf(room, bed);
 }
 
 export function collapseSingles(
@@ -182,8 +184,8 @@ export function collapseSingles(
     // listing it only invites someone to release it by mistake.
     // the room's own beds, not the filtered rows: under "Occupied" the marked
     // bed is filtered out, and the person is still a Single
-    const taken = room.beds.some((b) => !ownRow(b))
-      ? group.find((g) => ownRow(g.bed) && (g.bed.status !== "vacant" || g.bed.upcoming?.length))
+    const taken = room.beds.some((b) => !ownRow(b, room))
+      ? group.find((g) => ownRow(g.bed, room) && (g.bed.status !== "vacant" || g.bed.upcoming?.length))
       : undefined;
     if (taken) {
       out.push({ ...taken, asSingle: true });
