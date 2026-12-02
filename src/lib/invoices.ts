@@ -99,3 +99,13 @@ export function discountLabel(type: string | null | undefined, value: number) {
 export function lineQty(v: unknown) {
   return Math.max(1, Math.round(Number(v) || 1));
 }
+
+/**
+ * What a line is worth: the price of one (`amount`) x its quantity. The one
+ * rule every screen, PDF and total uses - the Payments panel showed the price
+ * of one, so "Advance rental (2 months)" read RM550 on an RM1,100 line (Dani,
+ * 2 Dec 2026).
+ */
+export function lineTotal(l: { amount?: unknown; quantity?: unknown }) {
+  return (Number(l.amount) || 0) * lineQty(l.quantity);
+}

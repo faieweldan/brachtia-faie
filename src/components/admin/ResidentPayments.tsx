@@ -34,6 +34,7 @@ import { getResidentRent } from "@/lib/rental-schedule.functions";
 import { fullTermBalance, isFullTerm, shiftDate } from "@/lib/rental-schedule";
 import { RentalScheduleDialog } from "@/components/admin/RentalScheduleDialog";
 import { fmtDate, money } from "@/lib/ops-store";
+import { lineTotal } from "@/lib/invoices";
 import { getResidentBilling, setMigratedCopy, type BillingInvoice } from "@/lib/resident-billing.functions";
 import {
   ProofLink,
@@ -926,7 +927,7 @@ export function InvoiceDetail({ invoice, onPay }: { invoice: BillingInvoice; onP
             className="flex items-center justify-between px-4 py-2 text-sm"
           >
             <span className="text-muted-foreground">{item.label}</span>
-            <span className="tabular-nums">{money(item.amount)}</span>
+            <span className="tabular-nums">{money(lineTotal(item))}</span>
           </li>
         ))}
         <li className="flex items-center justify-between bg-muted px-4 py-2 text-sm font-medium">

@@ -18,7 +18,7 @@ import { useResidentCharges } from "@/components/admin/ChargePicker";
 import { Textarea } from "@/components/ui/textarea";
 import { refreshMoney } from "@/lib/billing-client";
 import type { InvoiceDoc } from "@/lib/invoice-pdf";
-import { lineQty } from "@/lib/invoices";
+import { lineQty, lineTotal } from "@/lib/invoices";
 import { fmtDate } from "@/lib/ops-store";
 import { SCHEDULES } from "@/lib/reference-data";
 import {
@@ -209,7 +209,7 @@ export function ResidentInvoiceDialog({
 
   const isRental = kind === "rental";
   const type = isRental ? "rental" : "charge";
-  const total = lines.reduce((n, l) => n + Number(l.amount || 0) * lineQty(l.quantity), 0);
+  const total = lines.reduce((n, l) => n + lineTotal(l), 0);
 
   function changeKind(next: string) {
     setKind(next);

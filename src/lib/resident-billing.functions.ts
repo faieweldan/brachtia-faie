@@ -2,7 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { migratedOriginal } from "@/lib/migration/import-plan";
 
 import { ipPurpose } from "@/lib/invoice-category";
-import { billDueInvoices, discountLabel, lineQty, liveInvoices } from "@/lib/invoices";
+import { billDueInvoices, discountLabel, lineQty, lineTotal, liveInvoices } from "@/lib/invoices";
 import type { InvoiceDoc } from "@/lib/invoice-pdf";
 import { DOC_BUCKET, DOC_MIME_TYPES, MAX_DOC_BYTES, safeExt } from "@/lib/resident-documents";
 
@@ -493,7 +493,7 @@ export const createResidentInvoice = createServerFn({ method: "POST" })
     const days = Math.round((Date.parse(data.dueDate) - Date.parse(data.invoiceDate)) / 86_400_000);
     if (days < 0) throw new Error("The due date is before the issue date");
     // a line is worth its price times how many of it there are
-    const total = items.reduce((n, l) => n + num(l.amount) * lineQty(l.quantity), 0);
+    const total = items.reduce((n, l) => n + lineTotal(l), 0);
 
     const { data: inv, error } = await supabase
       .from("invoices")
@@ -513,7 +513,7 @@ export const createResidentInvoice = createServerFn({ method: "POST" })
         total,
         deposits_total: items
           .filter((l) => l.kind === "refundable")
-          .reduce((n, l) => n + num(l.amount) * lineQty(l.quantity), 0),
+          .reduce((n, l) => n + lineTotal(l), 0),
       })
       .select("id, number")
       .maybeSingle();
@@ -599,7 +599,7 @@ export const updateResidentInvoice = createServerFn({ method: "POST" })
         period_start: data.periodStart || null,
         period_end: data.periodEnd || null,
         notes: data.notes,
-        total: items.reduce((n, l) => n + num(l.amount) * lineQty(l.quantity), 0),
+        total: items.reduce((n, l) => n + lineTotal(l), 0),
         updated_at: new Date().toISOString(),
       })
       .eq("id", data.invoiceId)
@@ -680,7 +680,7 @@ function toBillingInvoice(
     num(raw.deposits_total) ||
     (typed.length ? typed : myItems.filter((i) => isDeposit(i.kind, i.label))).reduce(
       // amount is the price of one, so an old "2 x" line counts twice
-      (n, i) => n + i.amount * i.quantity,
+      (n, i) => n + lineTotal(i),
       0,
     );
 
