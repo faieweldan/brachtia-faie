@@ -1405,8 +1405,8 @@ function CheckInLine({ residentId, canRecord }: { residentId: string; canRecord:
       await recordCheckIn({ data: { residentId, on, slot, by } });
       toast.success("Check-in recorded - the room is now Occupied");
       setRecording(false);
-      // the bed, the resident's status and the appointment all moved
-      await queryClient.invalidateQueries();
+      // the bed, the resident's status and the appointment all moved - the pill reads the bed list
+      await Promise.all([queryClient.invalidateQueries(), refreshUnits()]);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Check-in not recorded");
     } finally {
