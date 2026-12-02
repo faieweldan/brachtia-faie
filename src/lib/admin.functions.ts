@@ -103,9 +103,11 @@ export const getResidentCheckIn = createServerFn({ method: "GET" })
     const c = await checkInFor(supabase, data.id);
     // completed = they have arrived (recordCheckIn, or the appointment marked Completed)
     const { data: appt } = c.appointmentId
-      ? await supabase.from("appointments").select("status").eq("id", c.appointmentId).maybeSingle()
+      ? await supabase.from("appointments").select("status, assigned_staff").eq("id", c.appointmentId).maybeSingle()
       : { data: null };
-    return { status: c.status, on: c.on, slot: c.slot, arrived: (appt as any)?.status === "completed" };
+    // who checked them in: the staff on the appointment (Dani, 2 Dec 2026)
+    const by = String((appt as any)?.assigned_staff ?? "").trim();
+    return { status: c.status, on: c.on, slot: c.slot, arrived: (appt as any)?.status === "completed", by };
   });
 
 /**
@@ -113,12 +115,14 @@ export const getResidentCheckIn = createServerFn({ method: "GET" })
  * they arrived, picked on a calendar - for a migrated resident with no
  * appointment, or an appointment nobody completed. The same record and rule as
  * the Appointments page: their check-in appointment, at that time, Completed -
- * and their bed Booked -> Active first (activateAtCheckIn), so it is only saved
- * if the bed can be theirs.
+ * and their bed Booked -> Active first (completeCheckIn), so it is only
+ * completed if the bed can be theirs.
  */
 export const recordCheckIn = createServerFn({ method: "POST" })
-  .inputValidator((data: { residentId: string; on: string; slot: string }) => data)
+  .inputValidator((data: { residentId: string; on: string; slot: string; by: string }) => data)
   .handler(async ({ data }) => {
+    const by = String(data.by ?? "").trim();
+    if (!by) throw new Error("Choose who checked them in.");
     if (!/^\d{4}-\d{2}-\d{2}$/.test(data.on)) throw new Error("Pick the day they checked in.");
     if (!/^\d{2}:\d{2}$/.test(data.slot)) throw new Error("Pick the time they checked in.");
     const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kuala_Lumpur" });
@@ -126,10 +130,6 @@ export const recordCheckIn = createServerFn({ method: "POST" })
     const supabase = await admin();
     const { data: resident } = await supabase.from("residents").select("*").eq("id", data.residentId).maybeSingle();
     if (!resident) throw new Error("Resident not found.");
-
-    const { activateAtCheckIn } = await import("@/lib/homes.functions");
-    const live = await activateAtCheckIn(supabase, data.residentId);
-    if (!live.ok) throw new Error(live.error);
 
     const { CHECKIN_TYPE } = await import("@/lib/checkin");
     const startsAt = new Date(`${data.on}T${data.slot}:00+08:00`).toISOString();
@@ -143,13 +143,11 @@ export const recordCheckIn = createServerFn({ method: "POST" })
       .order("updated_at", { ascending: false })
       .limit(1)
       .maybeSingle();
-    if (existing) {
-      const { error } = await supabase.from("appointments").update({ starts_at: startsAt, status: "completed", updated_at: now }).eq("id", existing.id);
-      if (error) throw new Error(error.message);
-    } else {
+    let appointmentId = (existing as any)?.id as string | undefined;
+    if (!appointmentId) {
       const r = resident as any;
       const { data: type } = await supabase.from("appointment_types").select("duration_minutes").eq("slug", CHECKIN_TYPE).maybeSingle();
-      const { error } = await supabase.from("appointments").insert({
+      const { data: created, error } = await supabase.from("appointments").insert({
         type_slug: CHECKIN_TYPE,
         mode: "in_person",
         starts_at: startsAt,
@@ -160,12 +158,18 @@ export const recordCheckIn = createServerFn({ method: "POST" })
         email: String(r.email ?? ""),
         phone: String(r.mobile ?? ""),
         university: String(r.university ?? ""),
-        status: "completed",
+        status: "confirmed",
+        assigned_staff: by,
         source: "resident-page",
         updated_at: now,
-      } as any);
+      } as any).select("id").single();
       if (error) throw new Error(error.message);
+      appointmentId = (created as any).id;
     }
+    // the bed first, then Completed - the same step as the nightly sweep
+    const { completeCheckIn } = await import("@/lib/checkin.server");
+    const done = await completeCheckIn(supabase, data.residentId, String(appointmentId), { starts_at: startsAt, assigned_staff: by });
+    if (!done.ok) throw new Error(done.error);
     return { ok: true as const };
   });
 
@@ -734,7 +738,14 @@ export const saveAppointment = createServerFn({ method: "POST" })
     if (data.id && values["status"] === "completed") {
       const { data: appt } = await supabase.from("appointments").select("type_slug, resident_id, status").eq("id", data.id).maybeSingle();
       const { CHECKIN_TYPE } = await import("@/lib/checkin");
-      if (appt?.type_slug === CHECKIN_TYPE && appt.resident_id && appt.status !== "completed") {
+      /*
+       * Every save, even of one already Completed: a check-in completed without
+       * its bed moving (Samuel, 2 Dec 2026) is put right by saving it again.
+       * Only the resident's latest check-in - an old one never moves a newer bed.
+       */
+      const { checkInFor } = await import("@/lib/checkin.server");
+      const latest = appt?.resident_id ? await checkInFor(supabase, String(appt.resident_id)) : null;
+      if (appt?.type_slug === CHECKIN_TYPE && appt.resident_id && latest?.appointmentId === data.id) {
         const { activateAtCheckIn } = await import("@/lib/homes.functions");
         const res = await activateAtCheckIn(supabase, String(appt.resident_id));
         if (!res.ok) throw new Error(res.error);
