@@ -157,15 +157,29 @@ export async function creditNoteFrame(h: FrameHeader) {
   f.right(h.subtitle.toUpperCase(), A4.w - M, A4.h - 38, 8, font, white);
   f.right(h.numberLine, A4.w - M, A4.h - 50, 8, bold, white);
 
+  /*
+   * The peach panel, two facts to a row. It grows with the rows - it was a
+   * fixed two rows, so a fifth fact (Moved out) fell below it (Dani, 2 Dec
+   * 2026) - and a long value wraps inside its own column, not into the next.
+   */
   f.y = A4.h - band - 14;
-  const panel = 50;
-  f.page.drawRectangle({ x: M, y: f.y - panel, width: W, height: panel, color: PEACH });
   const fw = (W - 20) / 2;
-  h.facts.forEach(([k, val], i) => {
-    const x = M + 10 + (i % 2) * fw;
-    const yy = f.y - 14 - Math.floor(i / 2) * 20;
-    f.text(k.toUpperCase(), x, yy, 6.5, bold, MUTED);
-    f.text(val || "—", x + 62, yy, 8.5, bold);
+  const valueW = fw - 62 - 8;
+  const LINE = 11;
+  const cells = h.facts.map(([k, val]) => ({ k, lines: wrap(val || "—", bold, 8.5, valueW) }));
+  const rows: (typeof cells)[] = [];
+  for (let i = 0; i < cells.length; i += 2) rows.push(cells.slice(i, i + 2));
+  const rowH = rows.map((r) => 20 + (Math.max(...r.map((c) => c.lines.length)) - 1) * LINE);
+  const panel = 10 + rowH.reduce((n, x) => n + x, 0);
+  f.page.drawRectangle({ x: M, y: f.y - panel, width: W, height: panel, color: PEACH });
+  let yy = f.y - 14;
+  rows.forEach((r, ri) => {
+    r.forEach((c, ci) => {
+      const x = M + 10 + ci * fw;
+      f.text(c.k.toUpperCase(), x, yy, 6.5, bold, MUTED);
+      c.lines.forEach((l, li) => f.text(l, x + 62, yy - li * LINE, 8.5, bold));
+    });
+    yy -= rowH[ri]!;
   });
   f.y -= panel + 22;
   return f;
