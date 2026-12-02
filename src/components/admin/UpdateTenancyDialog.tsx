@@ -231,10 +231,11 @@ export function UpdateTenancyDialog({
    * The residence the room is in decides the card form and the fixed fees - a
    * move's new one (Dani, 2 Dec 2026). The server reads the same, from the units.
    */
-  const cardFormBefore = basis.data?.hasCardForm ?? true;
+  const homeTerms = basis.data?.byResidence?.[placed?.unit.residenceId ?? ""];
   const moveTerms = target ? basis.data?.byResidence?.[target.unit.residenceId] : undefined;
+  const cardFormBefore = homeTerms?.hasCardForm ?? true;
   const cardFormAfter = moveTerms?.hasCardForm ?? cardFormBefore;
-  const chargesAfter = moveTerms?.charges ?? basis.data?.charges ?? [];
+  const chargesAfter = moveTerms?.charges ?? homeTerms?.charges ?? [];
   // a whole twin room is priced as the single it is sold as
   const websiteRate = (b: BedRow) => bedRent(roomTypes, b.unit, b.room, {}, wholeIds.has(b.bed.id), "long");
   const targetWhole = !!target && wholeIds.has(target.bed.id);

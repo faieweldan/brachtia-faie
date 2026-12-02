@@ -135,10 +135,13 @@ async function residenceTerms(sb: any) {
   const { hasCardFormAt } = await import("@/lib/template-versions.server");
   const { residenceCharges } = await import("@/lib/charges.server");
   const { data } = await sb.from("residences").select("id");
-  const out: Record<string, { hasCardForm: boolean; charges: Awaited<ReturnType<typeof residenceCharges>>["charges"] }> = {};
-  for (const r of (data ?? []) as any[])
-    out[String(r.id)] = { hasCardForm: await hasCardFormAt(sb, r.id), charges: (await residenceCharges(sb, r.id)).charges };
-  return out;
+  const rows = await Promise.all(
+    ((data ?? []) as any[]).map(async (r) => {
+      const [hasCardForm, { charges }] = await Promise.all([hasCardFormAt(sb, r.id), residenceCharges(sb, r.id)]);
+      return [String(r.id), { hasCardForm, charges }] as const;
+    }),
+  );
+  return Object.fromEntries(rows);
 }
 
 export const getTenancyChangeBasis = createServerFn({ method: "GET" })
@@ -146,45 +149,59 @@ export const getTenancyChangeBasis = createServerFn({ method: "GET" })
   .handler(async ({ data }) => {
     const sb = await admin();
     const ev = await import("@/lib/tenancy-events.server");
+    // first: a change whose day has come takes effect, so everything below reads the result
     await ev.processResident(sb, data.residentId);
-    // the tenancy's own dates, and the rent in force today - not a later one already agreed (tenancy-facts)
-    const { officialStay, rentInForce } = await import("@/lib/tenancy-facts.server");
-    const { isFullTermStay } = await import("@/lib/rent-schedule.server");
+    const [{ officialStay, rentInForce }, { isFullTermStay }, { creditBalance, reclassifiedDeposits }] = await Promise.all([
+      import("@/lib/tenancy-facts.server"),
+      import("@/lib/rent-schedule.server"),
+      import("@/lib/account-credit.server"),
+    ]);
+    // the tenancy's own dates - the reads after it need its id
     const stay = await officialStay(sb, { residentId: data.residentId });
     const t = stay.source === "tenancy" ? stay : null;
-    const now = await rentInForce(sb, data.residentId, t?.tenancyId, klToday());
-    const { creditBalance, reclassifiedDeposits } = await import("@/lib/account-credit.server");
-    // the Website rates: a renewal is priced at them, and a new room too
-    const { data: types } = await sb.from("room_types").select("code, residence_id, unit_type, occupancies, rent");
+    /*
+     * Every other read at once, not one after another (Dani, 2 Dec 2026): Next
+     * waited ~4 s for about 15 reads in a row. None depends on another.
+     */
+    const [now, earliestMoveOn, fullTerm, owed, deposits, settledLines, reclassified, credit, events, byResidence, { data: types }] = await Promise.all([
+      // the rent in force today - not a later one already agreed (tenancy-facts)
+      rentInForce(sb, data.residentId, t?.tenancyId, klToday()),
+      // a room change can go back to the start of the oldest rent period still open
+      t ? moveFloor(sb, String(t.tenancyId), t.start) : klToday(),
+      // a full term has none until it is extended, and none to set up (30 Nov 2026)
+      t ? isFullTermStay(sb, String(t.tenancyId)) : false,
+      // the move-in money still owed - nothing can change until it is paid
+      initialOwed(sb, data.residentId, t?.tenancyId),
+      depositPosition(sb, data.residentId),
+      ev.settledDepositLines(sb, data.residentId),
+      reclassifiedDeposits(sb, data.residentId),
+      // credit already there - the preview applies it, event by event, as confirm will
+      creditBalance(sb, data.residentId),
+      ev.readEvents(sb, data.residentId),
+      // each residence's card form and Schedule B prices - their own and the one a move goes to (2 Dec 2026)
+      residenceTerms(sb),
+      // the Website rates: a renewal is priced at them, and a new room too
+      sb.from("room_types").select("code, residence_id, unit_type, occupancies, rent"),
+    ]);
     return {
       tenancy: t ? { id: String(t.tenancyId), start: t.start, end: t.end } : null,
-      // a room change can go back to the start of the oldest rent period still open
-      earliestMoveOn: t ? await moveFloor(sb, String(t.tenancyId), t.start) : klToday(),
+      earliestMoveOn,
       rent: now.rent,
       // no rent terms: the scheduled invoices cannot be made again
       hasSchedule: now.hasSchedule,
-      // a full term has none until it is extended, and none to set up (30 Nov 2026)
-      fullTerm: t ? await isFullTermStay(sb, String(t.tenancyId)) : false,
-      // the move-in money still owed - nothing can change until it is paid
-      initialOwed: await initialOwed(sb, data.residentId, t?.tenancyId),
-      ...(await (async () => {
-        const p = await depositPosition(sb, data.residentId);
-        return { held: p.covered, heldCash: p.cash, waivedHeld: p.waived };
-      })()),
+      fullTerm,
+      initialOwed: owed,
+      held: deposits.covered,
+      heldCash: deposits.cash,
+      waivedHeld: deposits.waived,
       // each deposit line, with its invoice - the same table as the checkout statement (Dani, 5 Oct 2026)
       heldLines: [
-        ...(await ev.settledDepositLines(sb, data.residentId)),
-        ...(await reclassifiedDeposits(sb, data.residentId)).map((r) => ({ label: `${r.depositLabel ?? "Deposit"} - to account credit`, amount: -r.amount, invoiceNumber: "" })),
+        ...settledLines,
+        ...reclassified.map((r) => ({ label: `${r.depositLabel ?? "Deposit"} - to account credit`, amount: -r.amount, invoiceNumber: "" })),
       ],
-      // credit already there - the preview applies it, event by event, as confirm will
-      accountCredit: (await creditBalance(sb, data.residentId)).balance,
-      open: (await ev.readEvents(sb, data.residentId)).filter(ev.isOpen).map((e) => ({ name: e.name, date: e.date, settled: !!e.settledAt })),
-      // whether the residence has a card form - none: no new form, no new-card fee
-      hasCardForm: await (await import("@/lib/template-versions.server")).hasCardForm(sb, data.residentId),
-      // the residence's Schedule B prices, for the fixed fees the review shows
-      charges: (await (await import("@/lib/charges.server")).residentCharges(sb, data.residentId)).charges,
-      // the same two for every residence - a move is priced by the one it goes to (2 Dec 2026)
-      byResidence: await residenceTerms(sb),
+      accountCredit: credit.balance,
+      open: events.filter(ev.isOpen).map((e) => ({ name: e.name, date: e.date, settled: !!e.settledAt })),
+      byResidence,
       roomTypes: ((types ?? []) as any[]).map((r) => ({ code: String(r.code ?? ""), residence_id: r.residence_id ?? undefined, unit_type: r.unit_type ?? undefined, occupancies: r.occupancies ?? undefined, rent: r.rent ?? undefined })),
     };
   });
