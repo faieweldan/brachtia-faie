@@ -33,7 +33,7 @@ import {
 } from "@/lib/admin.functions";
 import { fetchDaySlots } from "@/lib/public.functions";
 import { formatSlot } from "@/lib/slots";
-import { residentIdOf, useOps } from "@/lib/ops-store";
+import { refreshUnits, residentIdOf, useOps } from "@/lib/ops-store";
 import { CheckInPanel } from "@/components/admin/CheckInPanel";
 import { statusWhenOpened } from "@/lib/appointment-status";
 import { Button } from "@/components/ui/button";
@@ -268,6 +268,8 @@ function AppointmentsPage() {
       toast.success("Appointment saved");
       setForm(null);
       void queryClient.invalidateQueries({ queryKey: ["admin"] });
+      // a check-in completed moves the bed - the Booked/Occupied pill reads it (2 Dec 2026)
+      void refreshUnits();
     },
     onError: () => toast.error("Could not save appointment"),
   });
@@ -877,7 +879,9 @@ function AppointmentsPage() {
                       <p className="text-[11px] text-muted-foreground">{a.duration_minutes} min</p>
                     </div>
                     <div className="min-w-0">
-                      <p className="truncate text-foreground">{a.full_name}</p>
+                      <p className="truncate text-foreground">
+                        <ResidentName id={a.resident_id} name={a.full_name} />
+                      </p>
                       <p className="truncate text-[11px] text-muted-foreground">{a.email}</p>
                     </div>
                     <p className="flex items-center gap-1.5 text-foreground">
@@ -939,7 +943,7 @@ function AppointmentsPage() {
             <>
               <DialogHeader className="space-y-1">
                 <DialogTitle className="flex flex-wrap items-center gap-2 text-lg">
-                  {form.id ? form.full_name || "Appointment details" : "New appointment"}
+                  {form.id ? <ResidentName id={form.resident_id} name={form.full_name || "Appointment details"} /> : "New appointment"}
                   {form.id ? (
                     <span
                       className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
@@ -1846,5 +1850,25 @@ function CalendarView({
         ))}
       </div>
     </div>
+  );
+}
+
+/**
+ * The person's name, linked to their resident profile when the appointment is
+ * a resident's (Dani, 2 Dec 2026). The click stays on the link - it does not
+ * also open the row it sits in.
+ */
+function ResidentName({ id, name }: { id?: string | null; name: string }) {
+  if (!id) return <>{name}</>;
+  return (
+    <Link
+      to="/admin/residents/$id"
+      params={{ id }}
+      onClick={(e) => e.stopPropagation()}
+      onKeyDown={(e) => e.stopPropagation()}
+      className="underline-offset-2 hover:underline"
+    >
+      {name}
+    </Link>
   );
 }
