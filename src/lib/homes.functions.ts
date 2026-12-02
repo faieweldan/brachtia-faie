@@ -407,6 +407,25 @@ export async function saveUnitWith(
     if (error) throw new Error(error.message);
     const unitId = (saved as any).id as string;
 
+    /*
+     * A room already saved keeps its shape - its occupancy and its beds - as
+     * the database has it; only sync_room_shapes changes that, from Website,
+     * after the save (Dani, 2 Dec 2026). The page rebuilt the beds on a room
+     * type change: D-23A-08 Room B, Zakirova's Single, got Twin 1 and Twin 2
+     * beside it, both offered as Vacant. A new room takes the page's beds.
+     */
+    const { data: had } = await supabase.from("rooms").select("letter, occupancy, beds(label)").eq("unit_id", unitId);
+    const hadByLetter = new Map<string, any>(((had ?? []) as any[]).map((r) => [r.letter, r]));
+    unit = {
+      ...unit,
+      rooms: unit.rooms.map((r) => {
+        const kept = hadByLetter.get(r.letter);
+        return kept
+          ? { ...r, occupancy: kept.occupancy, beds: ((kept.beds ?? []) as any[]).map((b) => String(b.label)).sort().map((label) => ({ id: "", label, status: "vacant" as const })) }
+          : r;
+      }),
+    };
+
     // rooms
     const roomRows = unit.rooms.map((r, i) => ({
       unit_id: unitId,
