@@ -2,7 +2,7 @@ import { nextRentalPayment } from "@/lib/rental-schedule";
 import { createServerFn } from "@tanstack/react-start";
 import { NEED_STAFF, logBookingEvent, rm, staffFor, when, words } from "@/lib/booking-events";
 
-import { BOOKING_FEE, discountPerMonth, lineQty, liveInvoices } from "@/lib/invoices";
+import { BOOKING_FEE, discountPerMonth, lineQty, lineTotal, liveInvoices } from "@/lib/invoices";
 import { ipDifferenceNote } from "@/lib/invoice-category";
 import { residentCodeFor } from "@/lib/resident-billing.functions";
 import { cleanPhone } from "@/lib/reference-data";
@@ -1541,10 +1541,10 @@ export const createInvoice = createServerFn({ method: "POST" })
       ((voided ?? []) as any[]).find(
         (v) => !((taken ?? []) as any[]).some((t) => t.replaces_invoice_id === v.id),
       ) ?? null;
-    const total = lines.reduce((n, l) => n + Number(l.amount || 0) * lineQty(l.quantity), 0);
+    const total = lines.reduce((n, l) => n + lineTotal(l), 0);
     const deposits = lines
       .filter((l) => l.kind === "refundable")
-      .reduce((n, l) => n + Number(l.amount || 0) * lineQty(l.quantity), 0);
+      .reduce((n, l) => n + lineTotal(l), 0);
 
     const { data: inv, error } = await supabase
       .from("invoices")
@@ -1666,7 +1666,7 @@ type InvoiceRewrite = {
 function rewrittenInvoiceValues(data: InvoiceRewrite, paidSoFar: number, opts: { roomChange?: boolean } = {}) {
   const lines = data.items;
   const invoiceDate = data.invoiceDate || new Date().toISOString().slice(0, 10);
-  const newTotal = lines.reduce((n, l) => n + Number(l.amount || 0) * lineQty(l.quantity), 0);
+  const newTotal = lines.reduce((n, l) => n + lineTotal(l), 0);
   return {
     ...data.values,
     // a room change keeps the payments where they are: the status follows them
@@ -1680,7 +1680,7 @@ function rewrittenInvoiceValues(data: InvoiceRewrite, paidSoFar: number, opts: {
     total: newTotal,
     deposits_total: lines
       .filter((l) => l.kind === "refundable")
-      .reduce((n, l) => n + Number(l.amount || 0) * lineQty(l.quantity), 0),
+      .reduce((n, l) => n + lineTotal(l), 0),
   };
 }
 
@@ -1718,7 +1718,7 @@ async function rewriteInvoice(
   if (
     !opts.roomChange &&
     paidSoFar > 0 &&
-    data.items.reduce((n, l) => n + Number(l.amount || 0) * lineQty(l.quantity), 0) + 0.005 <
+    data.items.reduce((n, l) => n + lineTotal(l), 0) + 0.005 <
       paidSoFar
   ) {
     throw new Error(

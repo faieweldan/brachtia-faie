@@ -2,6 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { getRequest } from "@tanstack/react-start/server";
 import { z } from "zod";
 import { klToday } from "@/lib/kl-date";
+import { lineTotal } from "@/lib/invoices";
 import { DEPOSIT_APPLIED_METHOD } from "@/lib/payment-methods";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -72,7 +73,7 @@ async function moneyNow(residentId: string, type?: CheckoutType, leavingOn?: str
   const depositLines = all.flatMap((inv) => {
     const typed = inv.items.filter((i) => i.kind === "refundable");
     const lines = typed.length ? typed : inv.items.filter((i) => /deposit/i.test(i.kind) || /deposit/i.test(i.label));
-    return lines.map((i) => ({ label: i.label, amount: r2(i.amount * i.quantity), invoiceNumber: inv.number }));
+    return lines.map((i) => ({ label: i.label, amount: r2(lineTotal(i)), invoiceNumber: inv.number }));
   });
   /*
    * Update Tenancy's account credit (agreed 7 Oct 2026): a deposit lowered

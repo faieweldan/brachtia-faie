@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ChargeInput } from "@/components/admin/ChargePicker";
 import type { Charge } from "@/lib/charge-list";
-import { lineQty } from "@/lib/invoices";
+import { lineQty, lineTotal } from "@/lib/invoices";
 import { formatRM } from "@/data/properties";
 
 /**
@@ -76,7 +76,7 @@ export function LineItemsEditor<T extends EditableLine>({
   empty?: string;
   placeholder?: string;
 }) {
-  const worth = (l: T) => (Number(l.amount) || 0) * lineQty(l.quantity);
+  const worth = (l: T) => lineTotal(l);
   const total = lines.reduce((n, l) => n + worth(l), 0);
   const sign = negative ? "- " : "";
   // a Contra line deducts: whatever is typed, its amount is minus (Dani, 23 Oct 2026)
