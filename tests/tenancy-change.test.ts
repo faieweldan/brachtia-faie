@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { changeFlags, dateChange, earliestMoveOn, depositsOf, documentsFor, eventDeposits, eventInvoice, fixedCharges, ipBillOn, moneyOf, planEvents, sixMonthsAfter } from "@/lib/tenancy-change";
+import { changeFlags, dateChange, earliestMoveOn, depositsOf, documentsFor, eventDeposits, eventInvoice, eventName, fixedCharges, ipBillOn, moneyOf, planEvents, requiredCardDeposit, scheduleTypes, sixMonthsAfter } from "@/lib/tenancy-change";
 
 const ARC = [
   { label: "Resident-requested room/unit change", amount: 100 },
@@ -46,27 +46,27 @@ describe("the date", () => {
 
 describe("the documents, each once", () => {
   test("extension only: Schedule A", () => {
-    expect(documentsFor(changeFlags({ ...base, newEnd: "2027-12-31" }))).toEqual({ newAgreement: false, scheduleA: true, scheduleC: false, accessCard: false });
+    expect(documentsFor(changeFlags({ ...base, newEnd: "2027-12-31" }))).toEqual({ newAgreement: false, scheduleA: true, scheduleB: false, scheduleC: false, accessCard: false });
   });
   test("renewal only: a new agreement, no access card form", () => {
-    expect(documentsFor(changeFlags({ ...base, newEnd: "2028-10-31" }))).toEqual({ newAgreement: true, scheduleA: false, scheduleC: false, accessCard: false });
+    expect(documentsFor(changeFlags({ ...base, newEnd: "2028-10-31" }))).toEqual({ newAgreement: true, scheduleA: false, scheduleB: false, scheduleC: false, accessCard: false });
   });
   test("room in the same unit: A + C", () => {
-    expect(documentsFor(changeFlags({ ...base, newRoomId: "u12-b" }))).toEqual({ newAgreement: false, scheduleA: true, scheduleC: true, accessCard: false });
+    expect(documentsFor(changeFlags({ ...base, newRoomId: "u12-b" }))).toEqual({ newAgreement: false, scheduleA: true, scheduleB: false, scheduleC: true, accessCard: false });
   });
   test("room in another unit: A + C + access card form", () => {
     const f = changeFlags({ ...base, newUnitId: "u15", newRoomId: "u15-b" });
     expect(f.room && f.unit).toBe(true);
-    expect(documentsFor(f)).toEqual({ newAgreement: false, scheduleA: true, scheduleC: true, accessCard: true });
+    expect(documentsFor(f)).toEqual({ newAgreement: false, scheduleA: true, scheduleB: false, scheduleC: true, accessCard: true });
   });
   test("occupancy only: A + C", () => {
-    expect(documentsFor(changeFlags({ ...base, newOccupancy: "twin" }))).toEqual({ newAgreement: false, scheduleA: true, scheduleC: true, accessCard: false });
+    expect(documentsFor(changeFlags({ ...base, newOccupancy: "twin" }))).toEqual({ newAgreement: false, scheduleA: true, scheduleB: false, scheduleC: true, accessCard: false });
   });
   test("room and extension together: one Schedule A, and C", () => {
-    expect(documentsFor(changeFlags({ ...base, newRoomId: "u12-b", newEnd: "2027-12-31" }))).toEqual({ newAgreement: false, scheduleA: true, scheduleC: true, accessCard: false });
+    expect(documentsFor(changeFlags({ ...base, newRoomId: "u12-b", newEnd: "2027-12-31" }))).toEqual({ newAgreement: false, scheduleA: true, scheduleB: false, scheduleC: true, accessCard: false });
   });
   test("unit change and renewal: a new agreement and the access card form", () => {
-    expect(documentsFor(changeFlags({ ...base, newUnitId: "u15", newRoomId: "u15-b", newEnd: "2028-10-31" }))).toEqual({ newAgreement: true, scheduleA: false, scheduleC: false, accessCard: true });
+    expect(documentsFor(changeFlags({ ...base, newUnitId: "u15", newRoomId: "u15-b", newEnd: "2028-10-31" }))).toEqual({ newAgreement: true, scheduleA: false, scheduleB: false, scheduleC: false, accessCard: true });
   });
 });
 
@@ -79,13 +79,13 @@ describe("events", () => {
       ["2026-12-01", false, "renewal"],
     ]);
     // the room event: A + C under the old agreement; the renewal: the new agreement
-    expect(documentsFor(ev[0]!.flags)).toEqual({ newAgreement: false, scheduleA: true, scheduleC: true, accessCard: false });
-    expect(documentsFor(ev[1]!.flags)).toEqual({ newAgreement: true, scheduleA: false, scheduleC: false, accessCard: false });
+    expect(documentsFor(ev[0]!.flags)).toEqual({ newAgreement: false, scheduleA: true, scheduleB: false, scheduleC: true, accessCard: false });
+    expect(documentsFor(ev[1]!.flags)).toEqual({ newAgreement: true, scheduleA: false, scheduleB: false, scheduleC: false, accessCard: false });
   });
   test("the same day: one event, one document set", () => {
     const ev = planEvents(f, "2026-12-01", "2026-11-30");
     expect(ev).toHaveLength(1);
-    expect(documentsFor(ev[0]!.flags)).toEqual({ newAgreement: true, scheduleA: false, scheduleC: false, accessCard: false });
+    expect(documentsFor(ev[0]!.flags)).toEqual({ newAgreement: true, scheduleA: false, scheduleB: false, scheduleC: false, accessCard: false });
   });
   test("RM100 only with a room, unit or occupancy change; RM20 only with another unit", () => {
     expect(fixedCharges(changeFlags({ ...base, newEnd: "2028-10-31" }), ARC)).toEqual([]);
@@ -157,5 +157,47 @@ describe("earliestMoveOn - a room change recorded late (23 Nov 2026)", () => {
   });
   test("a period that has not started yet does not open the past", () => {
     expect(earliestMoveOn("2026-11-21", "2026-09-01", "2027-01-01")).toBe("2026-11-21");
+  });
+});
+
+// a move to another residence (Dani, 2 Dec 2026): the new room is the new residence's in everything
+describe("a move to another residence", () => {
+  const toSolstice = { ...base, newUnitId: "s05", newRoomId: "s05-a", oldResidenceId: "arc", newResidenceId: "solstice" };
+  test("it is a residence change, and a unit change too", () => {
+    const f = changeFlags(toSolstice);
+    expect(f.residence).toBe(true);
+    expect(f.unit).toBe(true);
+    expect(eventName(f)).toBe("Residence change");
+  });
+  test("another unit in the same residence is not", () => {
+    expect(changeFlags({ ...toSolstice, newResidenceId: "arc" }).residence).toBe(false);
+    // the residences not read: never guessed
+    expect(changeFlags({ ...base, newUnitId: "s05", newRoomId: "s05-a" }).residence).toBe(false);
+  });
+  test("documents: Schedule A, B and C, on the new residence's templates", () => {
+    const d = documentsFor(changeFlags(toSolstice));
+    expect(d).toEqual({ newAgreement: false, scheduleA: true, scheduleB: true, scheduleC: true, accessCard: true });
+    expect(scheduleTypes(d)).toEqual(["sched_a", "sched_b", "sched_c"]);
+  });
+  test("with a renewal on the same day: the new agreement has its own Schedule B", () => {
+    const d = documentsFor(changeFlags({ ...toSolstice, newEnd: "2028-10-31" }));
+    expect(d.newAgreement).toBe(true);
+    expect(scheduleTypes(d)).toEqual([]);
+  });
+  test("fees at the new residence's prices; no card fee where it has no card form", () => {
+    expect(fixedCharges(changeFlags(toSolstice), SOLSTICE, false).map((c) => [c.key, c.amount])).toEqual([["change_fee", 100]]);
+  });
+  test("the card deposit follows the building", () => {
+    // The Arc -> Solstice (no card form): nothing required - the RM50 held goes to credit against the move's IP
+    expect(requiredCardDeposit(50, true, false, 0)).toBe(0);
+    const d = eventDeposits(depositsOf({ security: 650, utility: 150, card_deposit: 50 }), depositsOf({ security: 650, utility: 150, card_deposit: 0 }));
+    expect(d.credit).toBe(50);
+    const ip = eventInvoice(d.ipLines, [{ label: "Resident-requested room/unit change", amount: 50 }], d.credit);
+    expect(ip.payable).toBe(0);
+    // more credit than the IP: the rest is left for the next invoices
+    expect(eventInvoice([], [{ label: "fee", amount: 30 }], 50).creditLeft).toBe(20);
+    // Solstice -> The Arc: The Arc's deposit is required; within a residence it carries over
+    expect(requiredCardDeposit(0, false, true, 50)).toBe(50);
+    expect(requiredCardDeposit(50, true, true, 80)).toBe(50);
   });
 });

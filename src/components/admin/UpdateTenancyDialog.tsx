@@ -27,6 +27,7 @@ import {
   eventInvoice,
   eventName,
   fixedCharges,
+  requiredCardDeposit,
   ipBillOn,
   isMove,
   moneyOf,
@@ -222,8 +223,18 @@ export function UpdateTenancyDialog({
     newOccupancy: target ? occ : oldOcc,
     oldEnd,
     newEnd: end,
+    oldResidenceId: placed?.unit.residenceId ?? "",
+    newResidenceId: target?.unit.residenceId ?? placed?.unit.residenceId ?? "",
   });
   const moved = isMove(flags);
+  /*
+   * The residence the room is in decides the card form and the fixed fees - a
+   * move's new one (Dani, 2 Dec 2026). The server reads the same, from the units.
+   */
+  const cardFormBefore = basis.data?.hasCardForm ?? true;
+  const moveTerms = target ? basis.data?.byResidence?.[target.unit.residenceId] : undefined;
+  const cardFormAfter = moveTerms?.hasCardForm ?? cardFormBefore;
+  const chargesAfter = moveTerms?.charges ?? basis.data?.charges ?? [];
   // a whole twin room is priced as the single it is sold as
   const websiteRate = (b: BedRow) => bedRent(roomTypes, b.unit, b.room, {}, wholeIds.has(b.bed.id), "long");
   const targetWhole = !!target && wholeIds.has(target.bed.id);
@@ -253,12 +264,16 @@ export function UpdateTenancyDialog({
       // the required deposit follows the rent, never the length of the tenancy
       const property = getProperty(bed?.unit.residenceSlug ?? "");
       const byFormula = property && r && Math.abs(r - rent) > 0.005 ? depositsOf(moneyOf(costBreakdown(property, r, "long").lines)) : held;
+      // the card follows the building: requiredCardDeposit, the same rule the server uses
+      const cardDeposit = isMove(p.flags)
+        ? requiredCardDeposit(held.card_deposit, cardFormBefore, cardFormAfter, property && r ? depositsOf(moneyOf(costBreakdown(property, r, "long").lines)).card_deposit : 0)
+        : held.card_deposit;
       const required = Object.fromEntries(
-        DEPOSIT_KEYS.map((k) => [k, k === "card_deposit" ? held.card_deposit : requiredTyped[`${i}:${k}`] != null ? Number(requiredTyped[`${i}:${k}`]) || 0 : byFormula[k]]),
+        DEPOSIT_KEYS.map((k) => [k, k === "card_deposit" ? cardDeposit : requiredTyped[`${i}:${k}`] != null ? Number(requiredTyped[`${i}:${k}`]) || 0 : byFormula[k]]),
       ) as Deposits;
       const d = eventDeposits(held, required, waived.filter((w) => w.startsWith(`${i}:dep:`)).map((w) => w.split(":")[2]!));
       // the residence's Schedule B prices; an exception is an explicit waiver
-      const fees = fixedCharges(p.flags, basis.data?.charges ?? [], basis.data?.hasCardForm ?? true).map((c) => ({ ...c, waived: waived.includes(`${i}:fee:${c.key}`) }));
+      const fees = fixedCharges(p.flags, chargesAfter, cardFormAfter).map((c) => ({ ...c, waived: waived.includes(`${i}:fee:${c.key}`) }));
       credit += d.credit;
       const ip = eventInvoice(d.ipLines, fees.filter((f) => !f.waived), credit);
       credit = ip.creditLeft;
@@ -278,7 +293,7 @@ export function UpdateTenancyDialog({
         fees,
         ip,
         billOn: ip.total > 0 ? ipBillOn(p.date, today) : "",
-        docs: documentNames({ ...documentsFor(p.flags), accessCard: documentsFor(p.flags).accessCard && (basis.data?.hasCardForm ?? true) }),
+        docs: documentNames({ ...documentsFor(p.flags), accessCard: documentsFor(p.flags).accessCard && cardFormAfter }),
       };
       rent = r;
       held = d.heldAfter;
@@ -953,13 +968,12 @@ function RoomPicker({
 }) {
   const [q, setQ] = useState("");
   const [letter, setLetter] = useState("");
-  const letters = [...new Set(rows.filter((b) => b.unit.residenceId === homeResidence).map((b) => b.room.letter))].sort();
   const residences = [...new Map(rows.map((b) => [b.unit.residenceId, b.unit.residenceName])).entries()];
   const [residence, setResidence] = useState(homeResidence);
+  // the room letters of the residence being looked at - another one may have other rooms (2 Dec 2026)
+  const letters = [...new Set(rows.filter((b) => b.unit.residenceId === residence).map((b) => b.room.letter))].sort();
   const inResidence = rows.filter((b) => !residence || b.unit.residenceId === residence);
   const shown = inResidence.filter((b) => (!letter || b.room.letter === letter) && (!q || b.unit.unitNo.toLowerCase().includes(q.toLowerCase())));
-  // another residence: not yet - its agreement and access card templates are not set up (7 Oct 2026)
-  const elsewhere = residence && residence !== homeResidence;
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="admin-ui flex max-h-[85vh] max-w-3xl flex-col gap-3 overflow-hidden">
@@ -979,12 +993,7 @@ function RoomPicker({
         {residences.length > 1 ? (
           <Segmented label="Residence" value={residence} options={residences.map(([id, name]) => ({ value: id, label: name }))} onChange={setResidence} />
         ) : null}
-        {elsewhere ? (
-          <p className="rounded-lg bg-muted px-3 py-2 text-sm text-muted-foreground">
-            Unavailable - {residences.find(([id]) => id === residence)?.[1]} tenancy agreement and access-card templates are not configured yet. Room and unit changes within the same residence still work.
-          </p>
-        ) : null}
-        <div className={`min-h-0 flex-1 overflow-y-auto ${elsewhere ? "pointer-events-none opacity-50" : ""}`}>
+        <div className="min-h-0 flex-1 overflow-y-auto">
           <RoomList rows={shown} residents={residents} current="" picked={picked} rateOf={rateOf} nameOf={nameOf} onPick={(id) => onPick(rows.find((b) => b.bed.id === id)!)} />
         </div>
       </DialogContent>

@@ -33,6 +33,9 @@ export type ChangeInput = {
   /** yyyy-mm-dd */
   oldEnd: string;
   newEnd: string;
+  /** the residences of the old and new unit - read by the server, never trusted from the window */
+  oldResidenceId?: string | undefined;
+  newResidenceId?: string | undefined;
 };
 
 export type DateChange = "none" | "extension" | "renewal";
@@ -43,6 +46,11 @@ export type ChangeFlags = {
   unit: boolean;
   occupancy: boolean;
   date: DateChange;
+  /**
+   * a unit in another residence - always a unit change too (Dani, 2 Dec 2026).
+   * Optional: an event saved before this has none, and stayed in its residence.
+   */
+  residence?: boolean;
 };
 
 /** the day after a date */
@@ -78,6 +86,7 @@ export function changeFlags(c: ChangeInput): ChangeFlags {
   return {
     room,
     unit,
+    residence: unit && !!c.oldResidenceId && !!c.newResidenceId && c.newResidenceId !== c.oldResidenceId,
     occupancy: !!c.newOccupancy && c.newOccupancy !== c.oldOccupancy,
     date: dateChange(c.oldEnd, c.newEnd),
   };
@@ -89,6 +98,8 @@ export type DocumentPlan = {
   /** a renewal: a new agreement with every TA document (Schedule C included) */
   newAgreement: boolean;
   scheduleA: boolean;
+  /** another residence: its own house rules and charges (2 Dec 2026). Absent on an older event */
+  scheduleB?: boolean;
   scheduleC: boolean;
   accessCard: boolean;
 };
@@ -97,7 +108,9 @@ export type DocumentPlan = {
  * Each change's documents, added together, each document once:
  *   extension -> A          renewal   -> all TA (no access card form)
  *   room      -> A + C      unit      -> A + C + access card form
- *   occupancy -> A + C
+ *   occupancy -> A + C      residence -> A + B + C (+ card form where it has one)
+ * Each made on the templates of the residence the room is in (Settings ›
+ * Templates) - the new one for a move (2 Dec 2026).
  */
 export function documentsFor(f: ChangeFlags): DocumentPlan {
   const newAgreement = f.date === "renewal";
@@ -106,15 +119,26 @@ export function documentsFor(f: ChangeFlags): DocumentPlan {
     newAgreement,
     // a new agreement has its own Schedule A and C
     scheduleA: !newAgreement && anyChange(f),
+    scheduleB: !newAgreement && !!f.residence,
     scheduleC: !newAgreement && scheduleC,
     accessCard: f.unit,
   };
+}
+
+/** the schedules a plan revises, as document types - one list for making, checking and cancelling them */
+export function scheduleTypes(p: DocumentPlan): ("sched_a" | "sched_b" | "sched_c")[] {
+  return [
+    ...(p.scheduleA ? (["sched_a"] as const) : []),
+    ...(p.scheduleB ? (["sched_b"] as const) : []),
+    ...(p.scheduleC ? (["sched_c"] as const) : []),
+  ];
 }
 
 export function documentNames(p: DocumentPlan): string[] {
   return [
     ...(p.newAgreement ? ["New agreement (General Terms, Schedules A, B and C)"] : []),
     ...(p.scheduleA ? ["Schedule A"] : []),
+    ...(p.scheduleB ? ["Schedule B"] : []),
     ...(p.scheduleC ? ["Schedule C"] : []),
     ...(p.accessCard ? ["Access card form"] : []),
   ];
@@ -122,7 +146,7 @@ export function documentNames(p: DocumentPlan): string[] {
 
 /* -------------------------------------------------------------- the events */
 
-const NO_CHANGE: ChangeFlags = { room: false, unit: false, occupancy: false, date: "none" };
+const NO_CHANGE: ChangeFlags = { room: false, unit: false, occupancy: false, date: "none", residence: false };
 
 export type PlannedEvent = {
   /** yyyy-mm-dd - the first day of the change */
@@ -162,7 +186,7 @@ export function earliestMoveOn(today: string, tenancyStart: string, openFrom: st
 
 /** "Room change", "Renewal", "Room change + Renewal" */
 export function eventName(f: ChangeFlags): string {
-  const room = f.unit ? "Unit change" : f.room ? "Room change" : f.occupancy ? "Occupancy change" : "";
+  const room = f.residence ? "Residence change" : f.unit ? "Unit change" : f.room ? "Room change" : f.occupancy ? "Occupancy change" : "";
   const date = f.date === "renewal" ? "Renewal" : f.date === "extension" ? "Extension" : "";
   return [room, date].filter(Boolean).join(" + ");
 }
@@ -172,6 +196,8 @@ export function eventName(f: ChangeFlags): string {
  * alone - at the residence's prices (Website › Residences, 28 Oct 2026): The
  * Arc's card after a unit change is RM20, Solstice's RM50. `missing` names a
  * charge the residence has no price for; confirm refuses while there is one.
+ * A move is priced by the residence it goes to, and `cardForm` is that
+ * residence's (Dani, 2 Dec 2026).
  */
 export function fixedCharges(f: ChangeFlags, charges: Charge[], cardForm = true) {
   const line = (key: string, label: string) => {
@@ -230,6 +256,21 @@ export function eventDeposits(held: Deposits, required: Deposits, waived: string
     /** what the next event starts from: the required level, however it was met */
     heldAfter: { ...required },
   };
+}
+
+/**
+ * The access card deposit an event requires (Dani, 2 Dec 2026). The card
+ * belongs to the building, so it follows whether the residence the room is in
+ * has a card form:
+ *   none there            0 - the card is handed back, and the deposit held
+ *                         becomes account credit against the move's IP
+ *                         (eventDeposits), the rest on the next invoices
+ *   there, and before     the deposit held carries over, as within a residence
+ *   there, none before    the new residence's deposit (`newDeposit`)
+ */
+export function requiredCardDeposit(held: number, cardFormBefore: boolean, cardFormAfter: boolean, newDeposit: number): number {
+  if (!cardFormAfter) return 0;
+  return cardFormBefore ? held : round2(newDeposit);
 }
 
 /** the event's IP: the deposit differences, then the fixed charges admin kept */

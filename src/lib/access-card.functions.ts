@@ -247,10 +247,11 @@ export async function replacementAfterPayment(sb: any, invoiceId: string) {
  * From a replacement (its ended cards given), or a unit change from Update
  * Tenancy - there the card in use is handed back, so it is ended as Returned.
  */
-export async function makeCardForm(sb: any, residentId: string, reason: string, ended?: string[]) {
-  // a residence without a card form gets none - also for a change saved before this rule (28 Oct 2026)
-  const { hasCardForm } = await import("@/lib/template-versions.server");
-  if (!(await hasCardForm(sb, residentId))) return;
+export async function makeCardForm(sb: any, residentId: string, reason: string, ended?: string[], residenceId?: string | null) {
+  // a residence without a card form gets none - also for a change saved before this rule (28 Oct 2026);
+  // a move names the residence it goes to (2 Dec 2026)
+  const { hasCardForm, hasCardFormAt } = await import("@/lib/template-versions.server");
+  if (!(await (residenceId ? hasCardFormAt(sb, residenceId) : hasCardForm(sb, residentId)))) return;
   const { data: cards } = await sb.from("access_card_forms").select("id, status").eq("resident_id", residentId).order("created_at");
   const all = (cards ?? []) as { id: string; status: string }[];
   let before = ended ?? [];
@@ -259,7 +260,7 @@ export async function makeCardForm(sb: any, residentId: string, reason: string, 
     if (before.length) await sb.from("access_card_forms").update({ status: "returned" }).in("id", before);
   }
   const { templateVersionsFor } = await import("@/lib/tenancy-docs.functions");
-  const tv = await templateVersionsFor(sb, residentId);
+  const tv = await templateVersionsFor(sb, residentId, residenceId);
   const { data: card, error } = await sb
     .from("access_card_forms")
     .insert({ resident_id: residentId, reason, status: "pending_approval", template_version_id: tv["access_card"] || null })

@@ -48,5 +48,10 @@ export async function activeVersionIds(db: any, residenceId?: string | null): Pr
  * form: not in the pack, not after a unit change, no replacement.
  */
 export async function hasCardForm(db: any, residentId: string): Promise<boolean> {
-  return Boolean((await activeVersions(db, await residenceIdOf(db, residentId)))["access_card_form"]);
+  return hasCardFormAt(db, await residenceIdOf(db, residentId));
+}
+
+/** the same, for a residence by its id - a move asks it of the residence it goes to (2 Dec 2026) */
+export async function hasCardFormAt(db: any, residenceId: string | null | undefined): Promise<boolean> {
+  return Boolean((await activeVersions(db, residenceId ?? null))["access_card_form"]);
 }
