@@ -2,10 +2,11 @@
 
 import * as React from "react";
 import { ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
-import { DayButton, DayPicker, getDefaultClassNames } from "react-day-picker";
+import { DayButton, DayPicker, getDefaultClassNames, type DropdownProps } from "react-day-picker";
 
 import { cn } from "@/lib/utils";
 import { Button, buttonVariants } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
 function Calendar({
   className,
@@ -119,6 +120,7 @@ function Calendar({
 
           return <ChevronDownIcon className={cn("size-4", className)} {...props} />;
         },
+        Dropdown: CalendarDropdown,
         DayButton: CalendarDayButton,
         WeekNumber: ({ children, ...props }) => {
           return (
@@ -133,6 +135,36 @@ function Calendar({
       }}
       {...props}
     />
+  );
+}
+
+/*
+ * The month and year pickers in the calendar header, drawn in the page
+ * (Dani, 2 Dec 2026). The day picker's own version is a plain <select>, which
+ * hands its list to the operating system - the grey Mac sheet - and takes none
+ * of the app's styling. This is the app's Select, fed the same options.
+ */
+function CalendarDropdown({ options, value, onChange, disabled, "aria-label": ariaLabel }: DropdownProps) {
+  return (
+    <Select
+      value={String(value)}
+      disabled={disabled}
+      onValueChange={(next) =>
+        onChange?.({ target: { value: next } } as React.ChangeEvent<HTMLSelectElement>)
+      }
+    >
+      {/* relative: above the prev/next bar, which spans the whole header */}
+      <SelectTrigger aria-label={ariaLabel} className="relative h-8 w-auto gap-1.5 px-2.5 font-medium">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent className="max-h-64">
+        {options?.map((o) => (
+          <SelectItem key={o.value} value={String(o.value)} disabled={o.disabled}>
+            {o.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   );
 }
 
