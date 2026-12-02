@@ -241,8 +241,9 @@ export async function statementPdf(input: StatementPdfInput): Promise<Uint8Array
 
   // agreement and signatures
   f.room(130);
+  // the paper checkout form's wording, in the resident's own name (Dani, 2 Dec 2026)
   for (const l of wrap(
-    "The Resident has reviewed this statement and agrees to the date the room was handed back, the deposits held, any amount also due to them, every deduction and the final amount above, in full settlement of the tenancy.",
+    `I, ${r.name || "the Resident"}, hereby agree on all the details provide in Section A and Section B. I'm fully aware that I'm not allow to make any further claims from the owner. All the stated above are correct which I am fully aware of.`,
     font,
     7.5,
     W,
